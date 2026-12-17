@@ -21,6 +21,7 @@ unverändert, plus einen Shelly-API-Shim (`shelly_shim.js`) und `main.js`.
 | `update.sh` | Updater für alles (Surfer-Suite + Scripts) |
 | `*.service`, `*.timer` | systemd-Units + täglicher Update-Timer |
 | `cfg/ctrl.example.js`, `cfg/zdw.example.js` | Beispiel-Configs (Platzhalter!) |
+| `Script_poller/pi_log_grabber.py` | Logger: streamt journald (`zendure-controller-pi`) in `stat/shelly_debug_YYMMDD.log` (eigene Pi-Ergänzung) |
 
 ## Configs
 
