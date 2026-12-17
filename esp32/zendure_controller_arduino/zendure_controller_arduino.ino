@@ -34,6 +34,7 @@ struct DevCfg {
   const char* label;
   int minSoc, maxSoc, maxOutput, maxInputPower, inputLimit;
   bool dischargeAllowed, reverse;
+  int gridOffMode = 0;
 };
 // Beliebig viele Geräte: Einträge hier hinzufügen/entfernen (Reihenfolge = Index in
 // KVS/Schild „zdmc_dev<i>_…“). NDEV ergibt sich aus der Array-Länge.
@@ -45,6 +46,10 @@ static DevCfg g_dev[] = {
 static const int NDEV = sizeof(g_dev) / sizeof(g_dev[0]);
 static const char* GRID_IP = "<SMARTMETER-IP>";
 static const int  GRID_EM_ID = 0;
+
+// Standort (für Sonnenzeiten im Zeitplan) — eigene Koordinaten eintragen
+static const float LOC_LAT = 52.5200f;
+static const float LOC_LON = 13.4050f;
 
 // Alternativer Zähler (statt Shelly 3EM): beliebiger HTTP-JSON-Endpunkt
 // (D0-Leser, EcoTracker, Tasmota, eigenes Skript ...).
@@ -79,6 +84,8 @@ static int   g_idleSkipCyclesUnchanged = 4;
 static int   g_idleSkipMaxSkipSeconds = 44;
 static int   g_dischargeResetMargin = 20;
 static int   g_dischargeFixed = 0;
+// gridReverse-Modus: 0 = dynamic (bei allen voll -> 2, wieder Luft -> 1), 1 = immer 1, 2 = immer 2
+static int   g_gridReverseMode = 0;
 
 static const bool FORCE_DRY_RUN = true;   // <<< alles im dry-run
 
@@ -106,6 +113,7 @@ struct DevState {
   int reversalHoldCount = 0, standbyHoldCount = 0;
   int realDirection = -1;   // -1 unbekannt, sonst acMode
   bool maxSocLogged = false;
+  bool minSocUnread = false;
   char sn[24] = "";
 };
 static DevState g_s[NDEV];
@@ -117,6 +125,8 @@ static float g_smOut = 0, g_smCh = 0;
 static bool  g_smOutInit = false, g_smChInit = false;
 static int  g_idleUnchangedCount = 0, g_idleSkipRemaining = 0;
 static bool g_idleSkipActiveThisCycle = false;
+static bool g_allMaxedLogged = false;
+static bool g_socSyncDone = false;
 
 struct ModeState { bool spread = false; int active = -1; int holdCycles = 0; int triggerCycles = 0; };
 static ModeState g_modeDis, g_modeChg;
@@ -171,6 +181,8 @@ static void applyKvsOverrides() {
     if (!kvsDoc[k].isNull()) g_dev[i].minSoc = kvsDoc[k].as<int>();
     snprintf(k, sizeof(k), "zdmc_dev%d_inputLimit", i);
     if (!kvsDoc[k].isNull()) g_dev[i].inputLimit = kvsDoc[k].as<int>();
+    snprintf(k, sizeof(k), "zdmc_dev%d_gridOffMode", i);
+    if (!kvsDoc[k].isNull()) g_dev[i].gridOffMode = kvsDoc[k].as<int>();
   }
 }
 
@@ -184,6 +196,35 @@ static bool httpGetString(const char* url, String& out) {
   out = http.getString();
   http.end();
   return true;
+}
+
+static bool httpPostJson(const char* url, const String& body, int* codeOut) {
+  HTTPClient http;
+  http.setTimeout(4000);
+  if (!http.begin(url)) return false;
+  http.addHeader("Content-Type", "application/json");
+  int code = http.POST((uint8_t*)body.c_str(), body.length());
+  http.end();
+  if (codeOut) *codeOut = code;
+  return code == 200;
+}
+
+// Schreibt properties an ein SolarFlow-Gerät: POST http://<ip>/properties/write
+// Body: {"sn":"<sn>","properties":{...}}  (Dry-Run: nur Log, kein POST)
+static bool sendProps(int i, const String& propsJson) {
+  DevState& st = g_s[i]; DevCfg& c = g_dev[i];
+  if (!st.sn[0]) { logLine(String("  ") + c.label + ": keine Seriennummer - Schreiben uebersprungen"); return false; }
+  String body = String("{\"sn\":\"") + st.sn + "\",\"properties\":" + propsJson + "}";
+  if (FORCE_DRY_RUN) {
+    logLine(String("  ") + c.label + ": [DRYRUN] POST properties/write -> " + propsJson);
+    return true;
+  }
+  char url[80];
+  snprintf(url, sizeof(url), "http://%s/properties/write", c.ip);
+  int code = 0;
+  bool ok = httpPostJson(url, body, &code);
+  if (!ok) logLine(String("  ") + c.label + ": Schreiben fehlgeschlagen (HTTP " + code + ")");
+  return ok;
 }
 
 static bool jsonPath(JsonVariant v, const char* path, float& out) {
@@ -270,6 +311,107 @@ static bool readDevice(int idx) {
              : (acm == 1) ? -(p["gridInputPower"] | 0) : 0;
   s.available = true;
   return true;
+}
+
+// ---------------------------------------------------------------- SoC-/Property-Sync
+// Schreibt socSet (maxSoc*10), minSoc (+ optional gridReverse) ans Gerät.
+static void syncSocLimitsDevice(int i) {
+  DevCfg& c = g_dev[i]; DevState& st = g_s[i];
+  if (!st.available) return;
+  int minS = (int)lroundf(c.minSoc * 10.0f);
+  int maxS = (int)lroundf(c.maxSoc * 10.0f);
+  if (st.gridReverse == 2) g_allMaxedLogged = true;
+  String props = String("{\"socSet\":") + maxS;
+  if (!st.minSocUnread) props += String(",\"minSoc\":") + minS;
+  if (g_gridReverseMode == 1) props += ",\"gridReverse\":1";
+  if (g_gridReverseMode == 2) props += ",\"gridReverse\":2";
+  props += "}";
+  bool ok = sendProps(i, props);
+  if (ok) {
+    st.minSocHw = minS; st.socSet = maxS;
+    logLine(String("  ") + c.label + ": SoC-Grenzwerte synchronisiert (minSoc " +
+            (st.minSocUnread ? String("unveraendert") : String(c.minSoc) + "%") +
+            ", maxSoc " + c.maxSoc + "%)");
+  } else {
+    logLine(String("  ") + c.label + ": SoC-Sync fehlgeschlagen");
+  }
+}
+
+static void syncSocLimitsAll() {
+  logLine("Synchronisiere SoC-Grenzwerte ...");
+  for (int i = 0; i < NDEV; i++) syncSocLimitsDevice(i);
+}
+
+// minSoc (x10) oder gridOffMode ans Gerät schreiben (nach KVS-Änderung)
+static void syncPropDevice(int i, const char* name) {
+  DevCfg& c = g_dev[i]; DevState& st = g_s[i];
+  if (!st.available) return;
+  String props;
+  if (strcmp(name, "minSoc") == 0) {
+    props = String("{\"minSoc\":") + (int)lroundf(c.minSoc * 10.0f) + "}";
+  } else if (strcmp(name, "gridOffMode") == 0) {
+    props = String("{\"gridOffMode\":") + c.gridOffMode + "}";
+  } else return;
+  if (sendProps(i, props)) {
+    logLine(String("  ") + c.label + ": " + name + " auf Geraet synchronisiert");
+  } else {
+    logLine(String("  ") + c.label + ": " + name + "-Sync fehlgeschlagen");
+  }
+}
+
+// manuelles Laden erzwingen: acMode 1 + inputLimit (wie controller.js)
+static void syncInputLimitDevice(int i) {
+  DevCfg& c = g_dev[i]; DevState& st = g_s[i];
+  if (!st.available) return;
+  String props = String("{\"acMode\":1,\"outputLimit\":0,\"inputLimit\":") + c.inputLimit + ",\"smartMode\":1}";
+  if (sendProps(i, props)) {
+    st.acMode = 1; st.outputLimit = c.inputLimit * -1; st.smartMode = 1;
+    logLine(String("  ") + c.label + ": manuelles Laden erzwungen (acMode 1), inputLimit gesetzt: " + c.inputLimit + " W");
+  } else {
+    logLine(String("  ") + c.label + ": inputLimit-Sync fehlgeschlagen");
+  }
+}
+
+static void setGridReverseDevice(int i, int val) {
+  DevState& st = g_s[i]; DevCfg& c = g_dev[i];
+  String props = String("{\"gridReverse\":") + val + "}";
+  if (sendProps(i, props)) {
+    st.gridReverse = val;
+    logLine(String("  ") + c.label + ": gridReverse=" + val + " gesetzt");
+  }
+}
+
+static void setGridReverseAll(int val) {
+  for (int i = 0; i < NDEV; i++) setGridReverseDevice(i, val);
+}
+
+static bool allDevicesAtChargeLimit() {
+  bool any = false;
+  for (int i = 0; i < NDEV; i++) {
+    DevState& st = g_s[i];
+    if (!st.available) return false;
+    any = true;
+    if (st.socLimit != 1) return false;
+  }
+  return any;
+}
+
+static bool anyDeviceClearlyBelowMax() {
+  for (int i = 0; i < NDEV; i++) {
+    DevState& st = g_s[i]; DevCfg& c = g_dev[i];
+    if (st.available && st.soc < c.maxSoc - g_chargeResetMargin) return true;
+  }
+  return false;
+}
+
+// dynamic: wenn alle Geräte am Ladelimit (socLimit==1) -> gridReverse=2; wieder Luft -> 1
+static void updateGridReverseLock() {
+  if (g_gridReverseMode != 0) return;
+  if (!g_allMaxedLogged) {
+    if (allDevicesAtChargeLimit()) { g_allMaxedLogged = true; setGridReverseAll(2); }
+  } else {
+    if (anyDeviceClearlyBelowMax()) { g_allMaxedLogged = false; setGridReverseAll(1); }
+  }
 }
 
 // ---------------------------------------------------------------- Regel-Logik
@@ -510,6 +652,8 @@ static void calculate() {
   }
   if (availCount == 0) { logLine("Kein Geraet erreichbar - Zyklus uebersprungen"); return; }
 
+  updateGridReverseLock();
+
   int l = (int)lroundf((float)(g_gridPower - g_setpoint + sumZen));
   if (!g_smOutInit) { g_smOut = l; g_smOutInit = true; }
   else { float f = (l < g_smOut - JUMP_THRESHOLD) ? JUMP_FACTOR : g_dampingFactor; g_smOut += f * (l - g_smOut); }
@@ -581,6 +725,7 @@ static void runCycle() {
   for (int i = 0; i < NDEV; i++) readDevice(i);
   readGridPower();
   calculate();
+  if (!g_socSyncDone) { g_socSyncDone = true; syncSocLimitsAll(); }
 }
 
 // ---------------------------------------------------------------- HTTP-Server
@@ -650,13 +795,46 @@ static void h_kvs() {
   if (!data.length()) { sendJson(400, "{\"success\":false,\"error\":\"missing data param\"}"); return; }
   JsonDocument in;
   if (deserializeJson(in, data)) { sendJson(400, "{\"success\":false,\"error\":\"invalid json\"}"); return; }
+  // Validierung wie im Watchdog (Zeitplan/Dashboard verlassen sich darauf, HTTP 400)
+  for (JsonPair kv : in.as<JsonObject>()) {
+    const char* k = kv.key().c_str();
+    if (strncmp(k, "zdmc_", 5) != 0) continue;
+    if (strcmp(k, "zdmc_dischargeFixed") == 0) {
+      long v = kv.value().as<long>();
+      if (v != 0 && v < g_dischargeStartupPower) {
+        sendJson(400, String("{\"success\":false,\"error\":\"dischargeFixed muss 0 oder >= ") + g_dischargeStartupPower + " sein\"}");
+        return;
+      }
+    } else if (strcmp(k, "zdmc_dischargeResetMargin") == 0) {
+      long v = kv.value().as<long>();
+      if (!(v >= 3 && v <= 79)) {
+        sendJson(400, "{\"success\":false,\"error\":\"dischargeResetMargin muss 3..79 sein\"}");
+        return;
+      }
+    } else if (strncmp(k, "zdmc_dev", 8) == 0 && strlen(k) > 12 && strcmp(k + strlen(k) - 12, "_gridOffMode") == 0) {
+      long v = kv.value().as<long>();
+      if (!(v == 0 || v == 1 || v == 2)) {
+        sendJson(400, "{\"success\":false,\"error\":\"gridOffMode muss 0, 1 oder 2 sein\"}");
+        return;
+      }
+    }
+  }
   int n = 0;
   for (JsonPair kv : in.as<JsonObject>()) {
     if (strncmp(kv.key().c_str(), "zdmc_", 5) != 0) continue;
     kvsDoc[kv.key()] = kv.value(); n++;
   }
-  if (n) { kvsSave(); applyKvsOverrides(); }
-  sendJson(200, String("{\"success\":true,\"changed\":") + n + "}");
+  if (n) {
+    kvsSave();
+    applyKvsOverrides();
+    // Wie der Watchdog: geänderte Werte ans Gerät syncen
+    for (int i = 0; i < NDEV; i++) {
+      syncSocLimitsDevice(i);
+      if (g_dev[i].inputLimit > 0) syncInputLimitDevice(i);
+      else syncPropDevice(i, "gridOffMode");
+    }
+  }
+  sendJson(200, String("{\"success\":true,\"written\":") + n + ",\"changed\":" + n + "}");
   logLine("KVS via API geaendert: " + String(n));
 }
 static void h_log() {
@@ -704,7 +882,10 @@ void setup() {
   server.on("/script/1/status_api", h_status);
   server.on("/script/1/kvs_set_api", h_kvs);
   server.on("/log", h_log);
-  server.on("/rpc/Sys.GetConfig", []() { sendJson(201, "{\"script\":1,\"cfg_rev\":1}"); });
+  server.on("/rpc/Sys.GetConfig", []() {
+    String s = String("{\"script\":1,\"cfg_rev\":1,\"location\":{\"lat\":") + String(LOC_LAT, 4) + ",\"lon\":" + String(LOC_LON, 4) + "}}";
+    sendJson(201, s);
+  });
   server.on("/rpc/Shelly.GetStatus", h_status);
   server.on("/status", h_status);
   server.onNotFound([]() {
