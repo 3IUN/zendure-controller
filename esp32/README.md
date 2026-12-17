@@ -111,6 +111,38 @@ Die Endpunkte sind kompatibel mit Surfers Werkzeugen — Das **Dashboard**
 Im Proxy (`zendure_proxy_config.json`) dazu `shelly_ip` auf die ESP-IP setzen
 (`shelly_script_id`: beliebig, z. B. 1).
 
+## Logger (Auswertung / Bericht)
+
+Der ESP liefert nur einen **60-Zeilen-Ringpuffer** unter `/log` (im RAM, nach
+Reboot weg). Für Auswertung/Bericht (`analyse.py`, `bericht.py`) braucht es eine
+Tagesdatei `stat/shelly_debug_YYMMDD.log` im gleichen Format wie bei der
+Pi-Variante.
+
+Dafür gibt es `esp_log_grabber.py` (läuft auf dem Pi): es pollt
+`http://<ESP-IP>/log?since=<seq>` und schreibt neue Zeilen mit Zeitstempel +
+`[Script 1]`-Präfix in die Tagesdatei (Rotation bei Tageswechsel).
+
+Der Sketch unterstützt das: `/log?since=N` liefert nur Zeilen mit Sequenz > N,
+der Header `X-Log-Seq` trägt die aktuelle Sequenznummer. (Und die
+Geräte-Logzeile enthält das Feld `gridR` wie im Pi-Format, damit die
+Analyse-Regex passt.)
+
+**Dateien:** `esp_log_grabber.py`, `zendure-esp-log-grabber.service`
+
+```bash
+# auf dem Pi
+sudo cp esp32/esp_log_grabber.py /opt/zendure/Script_poller/esp_log_grabber.py
+sudo cp esp32/zendure-esp-log-grabber.service /etc/systemd/system/
+#   -> in der Unit ESP_IP anpassen (Environment=ESP_IP=<ESP-IP>)
+sudo systemctl daemon-reload
+sudo systemctl enable --now zendure-esp-log-grabber
+journalctl -u zendure-esp-log-grabber -f
+```
+
+**Wichtig:** Nicht gleichzeitig mit `pi_log_grabber.py` (Pi-Variante) in
+dieselbe Logdatei schreiben — sonst mischen sich Pi- und ESP-Zeilen in der
+Auswertung. Also den Pi-Logger stoppen, wenn der ESP der aktive Regler ist.
+
 ## Bekannte Grenzen
 
 - Der **Multi-Configurator** (Shelly-Script-RPC `Script.*`) funktioniert nicht —

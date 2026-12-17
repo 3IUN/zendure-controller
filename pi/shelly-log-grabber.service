@@ -1,0 +1,15 @@
+[Unit]
+Description=Zendure Pi - Debug-Log Grabber (journald von zendure-controller-pi)
+After=zendure-controller-pi.service
+
+[Service]
+Type=simple
+User=sun
+ExecStart=/usr/bin/python3 -u /opt/zendure/Script_poller/pi_log_grabber.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -122,9 +122,12 @@ static ModeState g_modeDis, g_modeChg;
 // ---------------------------------------------------------------- Log-Ring
 static const int LOG_LINES = 60;
 static String g_log[LOG_LINES];
+static unsigned long g_logSeq[LOG_LINES];
+static unsigned long g_logSeqNext = 0;
 static int g_logIdx = 0;
 static void logLine(const String& s) {
   g_log[g_logIdx] = s;
+  g_logSeq[g_logIdx] = ++g_logSeqNext;
   g_logIdx = (g_logIdx + 1) % LOG_LINES;
   Serial.println(s);
 }
@@ -473,7 +476,8 @@ static void applyOutputs(const int targets[]) {
     resolveStandbySmartMode(p, i);
     int signedPow = planSignedPower(p);
     String line = String("  ") + c.label + ": SOC " + (st.available ? String(st.soc) + "%" : String("n/a"))
-                  + " | socL " + st.socLimit + " | Ist " + st.zenPower + " W | Soll " + targets[i] + " W"
+                  + " | socL " + st.socLimit + " | gridR " + (st.gridReverse < 0 ? String("n/a") : String(st.gridReverse))
+                  + " | Ist " + st.zenPower + " W | Soll " + targets[i] + " W"
                   + " | acMode " + p.acMode + " (" + (p.acMode == 2 ? "Export" : "Import/Idle") + ")"
                   + (p.outputLimit == 0 && p.inputLimit == 0 ? " [Standby]" : "")
                   + " [DRYRUN - wird nicht geschrieben]";
@@ -654,10 +658,14 @@ static void h_kvs() {
   logLine("KVS via API geaendert: " + String(n));
 }
 static void h_log() {
+  // ?since=<seq> -> nur Zeilen mit seq > since; Header X-Log-Seq = aktuelle Sequenz
+  unsigned long since = 0;
+  if (server.hasArg("since")) since = strtoul(server.arg("since").c_str(), nullptr, 10);
+  server.sendHeader("X-Log-Seq", String(g_logSeqNext));
   String out;
   for (int i = 0; i < LOG_LINES; i++) {
     int idx = (g_logIdx + i) % LOG_LINES;
-    if (g_log[idx].length()) out += g_log[idx] + "\n";
+    if (g_log[idx].length() && g_logSeq[idx] > since) out += g_log[idx] + "\n";
   }
   server.send(200, "text/plain; charset=utf-8", out);
 }

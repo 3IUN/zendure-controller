@@ -678,6 +678,65 @@ sudo systemctl enable --now zendure-controller-pi-update.timer
 journalctl -u zendure-controller-pi -f   # Logs ansehen
 ```
 
+### 4.5 Logger `pi_log_grabber.py` + systemd (Logdatei für Auswertung/Bericht)
+
+Der Regler schreibt seine Logs nach **journald** (`journalctl -u zendure-controller-pi`).
+Die Auswertung (`analyse.py`, `bericht.py`) braucht sie aber als Tagesdatei
+`stat/shelly_debug_YYMMDD.log` im Format
+
+```
+[YYYY-MM-DD HH:MM:SS] [Script 1] Netzsaldo: ... W | Ist-Summe: ... W | ...
+[YYYY-MM-DD HH:MM:SS] [Script 1]   SF2400 (Speicher 1): SOC 51% | socL 0 | gridR 1 | ...
+```
+
+Das übernimmt `pi_log_grabber.py`: es folgt dem journald-Stream des Dienstes
+(`journalctl -u zendure-controller-pi -f -o cat`) und schreibt jede Zeile mit
+Zeitstempel + `[Script 1]`-Präfix in die Tagesdatei (Rotation bei Tageswechsel).
+
+**Datei:** `/opt/zendure/Script_poller/pi_log_grabber.py` (liegt im Repo unter
+`pi/Script_poller/pi_log_grabber.py`) — `LOG_FILE` auf den gewünschten
+stat-Ordner zeigen (Standard: `/opt/zendure/stat/shelly_debug.log`).
+
+**systemd-Unit** (`pi/shelly-log-grabber.service` → `/etc/systemd/system/`):
+
+```ini
+[Unit]
+Description=Zendure Pi - Debug-Log Grabber (journald von zendure-controller-pi)
+After=zendure-controller-pi.service
+
+[Service]
+Type=simple
+User=sun
+ExecStart=/usr/bin/python3 -u /opt/zendure/Script_poller/pi_log_grabber.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**Installieren + starten:**
+
+```bash
+sudo cp /opt/zendure/Script_poller/shelly-log-grabber.service /etc/systemd/system/   # (Datei aus dem Repo: pi/shelly-log-grabber.service)
+sudo systemctl daemon-reload
+sudo systemctl enable --now shelly-log-grabber
+journalctl -u shelly-log-grabber -f          # Grabber-Log
+tail -f /opt/zendure/stat/shelly_debug_$(date +%y%m%d).log   # Tagesdatei
+```
+
+**Auswertung/Bericht:** `shelly-analyse.timer` (täglich 01:00) ruft
+`stat/auswertung/analyse.py` → erzeugt `bericht.html`; der Proxy liefert das
+unter `/bericht_zendure`.
+
+Hinweis: `pi_log_grabber.py` ist **eine eigene Pi-Ergänzung** (nicht von
+surfer1264) — deshalb liegt sie hier im Repo; `analyse.py`/`bericht.py` sind
+aus Surfers Suite.
+
+---
+
 ---
 
 ## 5. Test (ohne systemd, optional)
