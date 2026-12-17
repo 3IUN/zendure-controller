@@ -69,7 +69,7 @@ Alle Beispiel-Konfigurationen enthalten **Platzhalter** (`<SOLARFLOW-1-IP>`,
 
 ## Kompatibilität mit den Surfer-Tools
 
-**Funktioniert mit den Endpunkten beider Varianten:**
+**Funktioniert:**
 
 - **Dashboard** (zendure_proxy + Dashboard) — liest `config_api`/`status_api`, schreibt `kvs_set_api`
 - **Zeitplan** (`zeitplan.py`)
@@ -79,6 +79,8 @@ Alle Beispiel-Konfigurationen enthalten **Platzhalter** (`<SOLARFLOW-1-IP>`,
 - **Multi-Configurator** — bei der **Pi-Variante** (die Script-API `Script.*` ist
   in `main.js` als Emulation eingebaut: der Configurator liest/ändert die
   CONFIG im Script)
+- **Surfers Auto-Update** (`auto_update.py --ctrl <ip> --zdw <ip>`) — bei der
+  **Pi-Variante** (nutzt denselben Configurator-Helfer + die Script-API-Emulation)
 
 **Nicht kompatibel (Shelly-spezifisch):**
 
@@ -86,7 +88,7 @@ Alle Beispiel-Konfigurationen enthalten **Platzhalter** (`<SOLARFLOW-1-IP>`,
   Shelly (`/debug/log`); mit Pi/ESP nicht nutzbar → die o. g. Grabber nutzen
 - **Script-Poller** (`Script.GetStatus`) — nur für Shelly-Geräte
 - **Multi-Configurator** — beim ESP nicht vorhanden (kein JS-Script)
-- **Surfers Auto-Updater** (JS von GitHub) — beim ESP nicht nutzbar → `ota_update.sh`
+- **Surfers Auto-Updater** (JS von GitHub) — beim ESP nicht nutzbar → `ota_update.sh` (Pi-Variante: siehe oben)
 
 ## Lizenz
 

@@ -89,6 +89,7 @@ let VSCRIPTS = [
 ];
 let vNextId = 3;
 let vRestartPending = false;
+let vRestartTimer = null;
 
 function vGetCode(s){
   if(typeof s.code === "string") return s.code;
@@ -133,10 +134,11 @@ function vApplyUpload(s){
       if(r) fs.writeFileSync(path.join(CFG_DIR, "zdw.js"), code.slice(r[0], r[1]) + "\n", "utf8");
       console.log("[main] Script-Upload: zendash_watch_mini.js + cfg/zdw.js übernommen");
     }
-    if(!vRestartPending){
-      vRestartPending = true;
-      setTimeout(() => { console.log("[main] Neustart nach Script-Upload"); process.exit(0); }, 600);
-    }
+    // Neustart erst NACH dem Upload-Vorgang (der Configurator/auto_update ruft
+    // danach noch GetStatus/List): Timer bei jedem neuen Upload zuruecksetzen.
+    if(vRestartTimer) clearTimeout(vRestartTimer);
+    vRestartTimer = setTimeout(() => { console.log("[main] Neustart nach Script-Upload"); process.exit(0); }, 12000);
+    vRestartPending = true;
   } catch(e){ console.log("[main] Upload-Übernahme Fehler: " + e); }
 }
 
