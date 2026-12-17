@@ -1,0 +1,11 @@
+[Unit]
+Description=Zendure Controller pi - Autoupdate (holt neue Scripts von Surfer GitHub + Dienst-Neustart)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=sun
+WorkingDirectory=/opt/zendure-controller-pi
+ExecStart=/opt/zendure-controller-pi/update.sh
+StandardOutput=journal
+StandardError=journal

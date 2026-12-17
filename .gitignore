@@ -1,0 +1,39 @@
+# --- Secrets ---
+.env
+.env.*
+*_creds.env
+secrets*
+*.token
+github_token
+
+# --- Eigene/persönliche Konfiguration (echte IPs, WLAN-Passwort) ---
+controller_config.json
+kvs.json
+zendure_proxy_config.json
+cfg/ctrl.js
+cfg/zdw.js
+
+# --- Python ---
+.venv/
+__pycache__/
+*.pyc
+
+# --- Arduino / Build ---
+build/
+*.bin
+*.elf
+*.map
+
+# --- Logs & Laufzeit ---
+*.log
+logs/
+*.tmp
+*.bak
+*.bak_*
+*.old
+
+# --- OS / Editor ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

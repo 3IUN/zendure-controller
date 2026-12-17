@@ -1,0 +1,97 @@
+# Zendure-Controller — ESP32 (Arduino)
+
+C++-Port der Zendure-Regelung (Multi-Device) für **ESP32-S3** (getestet)
+bzw. **ESP32-C3** (kompiliert, 93 % Flash). Ersetzt den Shelly-Controller
+und ist kompatibel mit dem Surfer-Dashboard/Proxy.
+
+## Was er macht
+
+- pollt den Netzsaldo vom Shelly Pro 3EM (`/rpc/EM.GetStatus`)
+- pollt alle SolarFlow-Geräte (`/properties/report`)
+- rechnet die Regelung (Setpoint, Hysterese, Dämpfung/Jump, Single/Spread,
+  Sticky-Device, Water-Fill, Bypass-Korrektur, Richtungs-Cooldown,
+  Standby-smartMode, Idle-Skip, KVS-Overrides)
+- **Dry-Run**: schreibt nie ans Gerät (nur `[DRYRUN]`-Log)
+- WebServer auf Port 80 mit den Endpunkten des Surfer-Dashboards
+
+## Voraussetzungen
+
+- ESP32-S3-Board (4 MB Flash; PSRAM nicht nötig)
+- arduino-cli + ESP32-Core ≥ 3.x/4.x + Bibliothek **ArduinoJson**
+- USB-Verbindung zum Flashen (danach OTA möglich)
+
+```bash
+arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+arduino-cli core update-index
+arduino-cli core install esp32:esp32
+arduino-cli lib install ArduinoJson
+```
+
+## Einrichten
+
+Im Sketch `zendure_controller_arduino/zendure_controller_arduino.ino`:
+
+| Feld | Beschreibung |
+|---|---|
+| `WIFI_SSID` / `WIFI_PASS` | eigenes WLAN |
+| `g_dev[].ip` | IPs der SolarFlow-Speicher (3 Stück) |
+| `GRID_IP` | IP Smartmeter (Shelly Pro 3EM) |
+| `g_dev[].label` | frei wählbare Namen für Log/Status |
+| `ArduinoOTA.setPassword(...)` | OTA-Passwort (ändern!) |
+
+Alle IPs/Passwörter sind als **Platzhalter** vorgegeben und müssen angepasst werden.
+
+## Bauen & flashen (USB)
+
+```bash
+cd esp32
+arduino-cli compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc" zendure_controller_arduino
+arduino-cli upload  --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc" -p /dev/ttyACM0 zendure_controller_arduino
+```
+
+- `CDCOnBoot=cdc` → Serial/Log über USB-CDC.
+- Port: `/dev/ttyACM0` bei nativem USB des S3, sonst `/dev/ttyUSB0` (UART-Bridge).
+- Für den C3: `--fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc`.
+
+## Prüfen
+
+Der ESP holt sich per DHCP eine IP. Danach:
+
+```
+http://<ESP-IP>/script/1/status_api
+http://<ESP-IP>/script/1/config_api
+http://<ESP-IP>/log
+```
+
+`status_api` liefert `{grid:{power,online}, hubs:[{soc,power,acMode,...}]}`,
+`config_api` die aktuelle Config, `/log` den Log-Ringpuffer (letzte ~60 Zeilen).
+
+## OTA-Update (ohne Kabel)
+
+Der Sketch bringt **ArduinoOTA** mit (Hostname `zendure-controller`, Port 3232).
+Einbmal per USB geflasht, danach:
+
+```bash
+./ota_update.sh <ESP-IP>      # baut + schickt das .bin per espota
+```
+
+## KVS (Konfiguration zur Laufzeit)
+
+Die KVS-Keys (`zdmc_setpoint`, `zdmc_dev0_minSoc`, `zdmc_dev0_dischargeAllowed`, …)
+liegen als JSON-Blob im NVS (Preferences) und werden über
+`/script/1/kvs_set_api?data=<json>&by=dash` gesetzt.
+Sie überstehen einen Neustart.
+
+## Bekannte Grenzen
+
+- Der **Multi-Configurator** (Shelly-Script-RPC `Script.*`) funktioniert nicht —
+  der ESP hat kein JS-Script. Konfiguration läuft über `kvs_set_api`/Dashboard
+  oder direkt im Sketch.
+- Surfers **Auto-Updater** (JS von GitHub) greift nicht → `ota_update.sh`
+  ist der eigene Updater.
+- `gridSource` ist auf `remote` (3EM) festgelegt.
+
+## Lizenz
+
+MIT — Teile der Logik stammen aus
+[surfer1264/Zendure-Stuff](https://github.com/surfer1264/Zendure-Stuff) (MIT).

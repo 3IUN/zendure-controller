@@ -1,0 +1,21 @@
+[Unit]
+Description=Zendure Controller + Watchdog (Pi-Variante, Node) - ersetzt Shelly .210/.211
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sun
+WorkingDirectory=/opt/zendure-controller-pi
+ExecStart=/usr/bin/env node main.js
+Environment=ZDMC_PORT=80
+# Port 80 ohne root binden können
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zdmc-pi
+
+[Install]
+WantedBy=multi-user.target

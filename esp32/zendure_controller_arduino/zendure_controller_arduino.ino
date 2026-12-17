@@ -1,0 +1,685 @@
+// Zendure-Controller auf ESP32-S3 (Arduino) — Vollport des Pi-/Shelly-Reglers
+//
+// Port von zendure-controller-pi (Node.js: controller.js + zendash_watch_mini.js)
+// nach Arduino/C++.  STATUS: alle Phasen, GLOBAL DRY-RUN (schreibt nie ans Gerät).
+//
+// Enthalten:
+//  - WiFi + WebServer: /script/1/{config_api,status_api,kvs_set_api}, /status,
+//    /rpc/Sys.GetConfig, /rpc/Shelly.GetStatus, /log (Ringpuffer, Klartext)
+//  - KVS im NVS (Preferences, JSON-Blob; Keys zdmc_* wie Pi)
+//  - Geräte-HTTP: 3EM /rpc/EM.GetStatus (total_act_power),
+//                 SolarFlow /properties/report
+//  - Regel-Logik: Setpoint, Hysterese, Dämpfung/Jump, Verteilung
+//    (single/spread, sticky device, water-fill), Bypass-Korrektur,
+//    Richtungs-Cooldown, Standby-smartMode, Idle-Skip — 1:1 aus controller.js
+//  - DRY-RUN: applyOutputs druckt nur "[DRYRUN] würde schreiben: ..." (kein POST)
+//
+// Alle Zeitangaben in ms; Config-Werte aus cfg/ctrl.js des Pi übernommen.
+
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include <HTTPClient.h>
+#include <ArduinoOTA.h>
+#include <math.h>
+
+// ---------------------------------------------------------------- WiFi
+static const char* WIFI_SSID = "DEIN_WLAN";
+static const char* WIFI_PASS = "DEIN_WLAN_PASSWORT";
+
+// ---------------------------------------------------------------- Config
+struct DevCfg {
+  const char* ip;
+  const char* label;
+  int minSoc, maxSoc, maxOutput, maxInputPower, inputLimit;
+  bool dischargeAllowed, reverse;
+};
+static DevCfg g_dev[3] = {
+  {"<SOLARFLOW-1-IP>", "SF2400 (Speicher 1)", 45, 100, 2400, 2400, 0, true, true},
+  {"<SOLARFLOW-2-IP>", "SF2400 (Speicher 2)", 45, 100, 2400, 2400, 0, true, true},
+  {"<SOLARFLOW-3-IP>", "SF800 Pro2",        45, 100,  800, 1000, 0, true, true},
+};
+static const int NDEV = 3;
+static const char* GRID_IP = "<SMARTMETER-IP>";
+static const int  GRID_EM_ID = 0;
+
+// Regelparameter (aus cfg/ctrl.js)
+static int   g_setpoint = 40;
+static int   g_hysteresis = 12;
+static float g_dampingFactor = 0.65f;
+static int   g_disChargeBelow = 780;   // discharge.concentrateBelow
+static int   g_disSpreadAbove = 1200;  // discharge.spreadAbove
+static int   g_chgConcentrateBelow = 1000;
+static int   g_chgSpreadAbove = 2400;
+static int   g_concentrateHoldMinutes = 2;
+static int   g_socMargin = 10;         // rebalance.socMargin
+static int   g_reverseStartupPower = 35;
+static int   g_reverseStopPower = 15;
+static int   g_chargeResetMargin = 10;
+static int   g_dischargeStartupPower = 35;
+static int   g_dischargeStopPower = 15;
+static int   g_interval = 4500;
+static int   g_directionChangeHoldCycles = 4;
+static bool  g_standbySmartModeZero = false;
+static bool  g_kvsEnabled = true;
+static bool  g_idleSkipEnabled = true;
+static int   g_idleSkipCyclesUnchanged = 4;
+static int   g_idleSkipMaxSkipSeconds = 44;
+static int   g_dischargeResetMargin = 20;
+static int   g_dischargeFixed = 0;
+
+static const bool FORCE_DRY_RUN = true;   // <<< alles im dry-run
+
+// abgeleitet (wie controller.js)
+static int JUMP_THRESHOLD = 36;
+static float JUMP_FACTOR = 0.9f;
+static int CONCENTRATE_HOLD_CYCLES = 27;
+static int IDLE_SKIP_CYCLES = 10;
+static const int STANDBY_HOLD_CYCLES = 15;
+
+// ---------------------------------------------------------------- Zustand
+struct DevState {
+  bool available = false;
+  int soc = 0, socLimit = -1, socStatus = -1, acMode = -1;
+  int outputLimit = -1;      // zuletzt gesetzter (signed) Wert
+  int zenPower = 0;
+  int gridReverse = -1;
+  int offGrid = 0;
+  int solarIn = 0;
+  int packIn = 0, packOut = 0, home = 0, gridIn = 0;
+  int socSet = 0, minSocHw = 0, gridOffModeHw = 0, heatState = 0, isError = 0, temp = 0;
+  int inputLimitHw = 0;
+  int smartMode = 1;
+  bool dischargeLocked = false;
+  int reversalHoldCount = 0, standbyHoldCount = 0;
+  int realDirection = -1;   // -1 unbekannt, sonst acMode
+  bool maxSocLogged = false;
+  char sn[24] = "";
+};
+static DevState g_s[NDEV];
+struct Plan { int acMode; int outputLimit; int inputLimit; int smartMode; };
+
+static int  g_gridPower = 0;
+static bool g_gridOnline = false;
+static float g_smOut = 0, g_smCh = 0;
+static bool  g_smOutInit = false, g_smChInit = false;
+static int  g_idleUnchangedCount = 0, g_idleSkipRemaining = 0;
+static bool g_idleSkipActiveThisCycle = false;
+
+struct ModeState { bool spread = false; int active = -1; int holdCycles = 0; int triggerCycles = 0; };
+static ModeState g_modeDis, g_modeChg;
+
+// ---------------------------------------------------------------- Log-Ring
+static const int LOG_LINES = 60;
+static String g_log[LOG_LINES];
+static int g_logIdx = 0;
+static void logLine(const String& s) {
+  g_log[g_logIdx] = s;
+  g_logIdx = (g_logIdx + 1) % LOG_LINES;
+  Serial.println(s);
+}
+
+// ---------------------------------------------------------------- KVS
+static JsonDocument kvsDoc;
+static Preferences prefs;
+static void kvsLoad() {
+  kvsDoc.clear();
+  prefs.begin("zc", true);
+  String s = prefs.getString("kvsjson", "");
+  prefs.end();
+  if (s.length()) {
+    if (deserializeJson(kvsDoc, s)) { kvsDoc.clear(); kvsDoc.to<JsonObject>(); }
+  } else kvsDoc.to<JsonObject>();
+}
+static void kvsSave() {
+  String s; serializeJson(kvsDoc, s);
+  prefs.begin("zc", false); prefs.putString("kvsjson", s); prefs.end();
+}
+static long kvsGetNum(const char* key, long def) {
+  if (kvsDoc[key].isNull()) return def;
+  return kvsDoc[key].as<long>();
+}
+
+// KVS-Overrides anwenden (wie readKvsOverrides im controller.js)
+static void applyKvsOverrides() {
+  if (!g_kvsEnabled) return;
+  g_setpoint = (int)kvsGetNum("zdmc_setpoint", g_setpoint);
+  g_dischargeResetMargin = (int)kvsGetNum("zdmc_dischargeResetMargin", g_dischargeResetMargin);
+  g_dischargeFixed = (int)kvsGetNum("zdmc_dischargeFixed", g_dischargeFixed);
+  for (int i = 0; i < NDEV; i++) {
+    char k[40];
+    snprintf(k, sizeof(k), "zdmc_dev%d_dischargeAllowed", i);
+    if (!kvsDoc[k].isNull()) g_dev[i].dischargeAllowed = kvsDoc[k].as<int>() != 0;
+    snprintf(k, sizeof(k), "zdmc_dev%d_reverse", i);
+    if (!kvsDoc[k].isNull()) g_dev[i].reverse = kvsDoc[k].as<int>() != 0;
+    snprintf(k, sizeof(k), "zdmc_dev%d_minSoc", i);
+    if (!kvsDoc[k].isNull()) g_dev[i].minSoc = kvsDoc[k].as<int>();
+    snprintf(k, sizeof(k), "zdmc_dev%d_inputLimit", i);
+    if (!kvsDoc[k].isNull()) g_dev[i].inputLimit = kvsDoc[k].as<int>();
+  }
+}
+
+// ---------------------------------------------------------------- HTTP-Helfer (Geräte)
+static bool httpGetString(const char* url, String& out) {
+  HTTPClient http;
+  http.setTimeout(3000);
+  if (!http.begin(url)) return false;
+  int code = http.GET();
+  if (code != 200) { http.end(); return false; }
+  out = http.getString();
+  http.end();
+  return true;
+}
+
+static void readGridPower() {
+  char url[80];
+  snprintf(url, sizeof(url), "http://%s/rpc/EM.GetStatus?id=%d", GRID_IP, GRID_EM_ID);
+  String body;
+  if (!httpGetString(url, body)) { g_gridOnline = false; return; }
+  JsonDocument f; f["total_act_power"] = true;
+  JsonDocument d;
+  if (deserializeJson(d, body, DeserializationOption::Filter(f))) { g_gridOnline = false; return; }
+  g_gridPower = (int)lroundf(d["total_act_power"] | 0.0f);
+  g_gridOnline = true;
+}
+
+static bool readDevice(int idx) {
+  DevCfg& c = g_dev[idx]; DevState& s = g_s[idx];
+  char url[80];
+  snprintf(url, sizeof(url), "http://%s/properties/report", c.ip);
+  String body;
+  if (!httpGetString(url, body)) { s.available = false; return false; }
+
+  JsonDocument f;
+  f["sn"] = true;
+  static const char* flds[] = {"electricLevel","socLimit","socStatus","gridReverse","acMode",
+       "outputHomePower","gridInputPower","gridOffPower","solarInputPower","heatState",
+       "minSoc","socSet","smartMode","hyperTmp","is_error","gridOffMode","inputLimit",
+       "packInputPower","outputPackPower"};
+  for (auto fld : flds) f["properties"][fld] = true;
+
+  JsonDocument d;
+  if (deserializeJson(d, body, DeserializationOption::Filter(f))) { s.available = false; return false; }
+
+  const char* sn = d["sn"] | "";
+  if (sn && sn[0]) { strncpy(s.sn, sn, sizeof(s.sn) - 1); s.sn[sizeof(s.sn) - 1] = 0; }
+
+  JsonObject p = d["properties"];
+  s.soc        = p["electricLevel"] | 0;
+  s.socLimit   = p["socLimit"] | 0;
+  s.socStatus  = p["socStatus"] | 0;
+  s.gridReverse = p["gridReverse"] | 0;
+  s.acMode     = p["acMode"] | 0;
+  s.solarIn    = p["solarInputPower"] | 0;
+  s.heatState  = p["heatState"] | 0;
+  s.socSet     = p["socSet"] | 0;
+  s.minSocHw   = p["minSoc"] | 0;
+  s.gridOffModeHw = p["gridOffMode"] | 0;
+  s.isError    = p["is_error"] | 0;
+  s.temp       = p["hyperTmp"] | 0;
+  s.packIn     = p["packInputPower"] | 0;
+  s.packOut    = p["outputPackPower"] | 0;
+  s.home       = p["outputHomePower"] | 0;
+  s.gridIn     = p["gridInputPower"] | 0;
+  s.offGrid    = p["gridOffPower"] | 0;
+  int acm = s.acMode;
+  s.zenPower = (acm == 2) ? (p["outputHomePower"] | 0)
+             : (acm == 1) ? -(p["gridInputPower"] | 0) : 0;
+  s.available = true;
+  return true;
+}
+
+// ---------------------------------------------------------------- Regel-Logik
+static int dischargeResetMarginFor(int idx) {
+  int m = g_dischargeResetMargin;
+  int hi = g_dev[idx].maxSoc - g_dev[idx].minSoc - 11;
+  if (m > hi) m = hi;
+  if (m < 3) m = 3;
+  return m;
+}
+
+static void computeDischargeWeights(int weight[], bool active[], const bool bypass[]) {
+  for (int i = 0; i < NDEV; i++) {
+    DevState& st = g_s[i]; DevCfg& c = g_dev[i];
+    if (st.available) {
+      if (st.socLimit == 2 || st.soc <= c.minSoc) st.dischargeLocked = true;
+      else if (st.soc >= c.minSoc + dischargeResetMarginFor(i)) st.dischargeLocked = false;
+    }
+    if (!st.available || !c.dischargeAllowed || st.socLimit == 2 || st.dischargeLocked
+        || st.socStatus == 1 || (bypass && bypass[i])) { weight[i] = 0; active[i] = false; continue; }
+    int a = st.soc - c.minSoc; if (a < 0) a = 0;
+    weight[i] = a; active[i] = (a > 0);
+  }
+}
+
+static void evaluateChargeCapacity(int weight[], bool active[]) {
+  for (int i = 0; i < NDEV; i++) {
+    DevState& st = g_s[i]; DevCfg& c = g_dev[i];
+    if (st.socLimit == 1 || st.socStatus == 1) { weight[i] = 0; active[i] = false; continue; }
+    if (!st.available || !c.reverse) { weight[i] = 0; active[i] = false; continue; }
+    int s = c.maxSoc - st.soc; if (s < 0) s = 0;
+    weight[i] = s; active[i] = (s > 0);
+    if (s == 0) { if (!st.maxSocLogged) { logLine(String(c.label) + ": maxSoc erreicht (" + st.soc + "/" + c.maxSoc + "%)"); st.maxSocLogged = true; } }
+    else if (st.maxSocLogged) { logLine(String(c.label) + ": unter maxSoc (" + st.soc + "/" + c.maxSoc + "%)"); st.maxSocLogged = false; }
+  }
+}
+
+// Mode: single<->spread (wie updateMode). power = Betrag, band = concentrateBelow/spreadAbove
+static bool updateMode(ModeState& m, int power, int concBelow, int spreadAbove, bool spreadFlag) {
+  if (!m.spread) {
+    if (power > spreadAbove || spreadFlag) {
+      m.triggerCycles++;
+      if (m.triggerCycles > 1) { m.triggerCycles = 0; m.holdCycles = 0; return true; }
+      return false;
+    }
+    m.triggerCycles = 0; return false;
+  }
+  if (power > spreadAbove) { m.holdCycles = 0; return true; }
+  if (power < concBelow) {
+    m.holdCycles++;
+    if (m.holdCycles >= CONCENTRATE_HOLD_CYCLES) { m.holdCycles = 0; return false; }
+    return true;
+  }
+  return true;
+}
+
+static int pickStickyDevice(int weight[], bool active[], ModeState& m) {
+  if (m.active != -1 && (!active[m.active] || weight[m.active] <= 0)) m.active = -1;
+  int best = -1, bestW = -1;
+  for (int i = 0; i < NDEV; i++) if (active[i] && weight[i] > bestW) { bestW = weight[i]; best = i; }
+  if (m.active == -1) { m.active = best; return m.active; }
+  if (best == -1 || best == m.active) return m.active;
+  int diff = weight[best] - weight[m.active];
+  if (diff >= g_socMargin) { logLine(String("Ausgleich -> ") + g_dev[best].label + " (+" + diff + "%)"); m.active = best; }
+  return m.active;
+}
+
+static void waterFillDischarge(int total, int weight[], bool active[], int out[]) {
+  for (int i = 0; i < NDEV; i++) out[i] = 0;
+  int remain = total, loops = 0;
+  while (remain > 0 && loops <= NDEV) {
+    loops++;
+    int sum = 0; for (int i = 0; i < NDEV; i++) if (active[i]) sum += weight[i];
+    if (sum <= 0) break;
+    bool capped = false;
+    for (int i = 0; i < NDEV; i++) {
+      if (!active[i]) continue;
+      int r = remain * weight[i] / sum;
+      if (r >= g_dev[i].maxOutput) { out[i] = g_dev[i].maxOutput; remain -= g_dev[i].maxOutput; active[i] = false; capped = true; }
+    }
+    if (!capped) { for (int i = 0; i < NDEV; i++) if (active[i]) out[i] = remain * weight[i] / sum; remain = 0; }
+  }
+  for (int i = 0; i < NDEV; i++) {
+    int t = out[i];
+    if (t < g_dischargeStopPower) t = 0;
+    out[i] = t;
+  }
+}
+
+static void waterFillCharge(int total, int weight[], bool active[], int out[]) {
+  int need = -total;   // total ist negativ
+  for (int i = 0; i < NDEV; i++) out[i] = 0;
+  int remain = need, loops = 0;
+  while (remain > 0 && loops <= NDEV) {
+    loops++;
+    int sum = 0; for (int i = 0; i < NDEV; i++) if (active[i]) sum += weight[i];
+    if (sum <= 0) break;
+    bool capped = false;
+    for (int i = 0; i < NDEV; i++) {
+      if (!active[i]) continue;
+      int r = remain * weight[i] / sum;
+      if (r >= g_dev[i].maxInputPower) { out[i] = g_dev[i].maxInputPower; remain -= g_dev[i].maxInputPower; active[i] = false; capped = true; }
+    }
+    if (!capped) { for (int i = 0; i < NDEV; i++) if (active[i]) out[i] = remain * weight[i] / sum; remain = 0; }
+  }
+  for (int i = 0; i < NDEV; i++) {
+    int t = out[i];
+    if (t < g_reverseStopPower) t = 0;
+    out[i] = (t > 0) ? -t : 0;
+  }
+}
+
+static void distributeDischarge(int power, const bool bypass[], int out[]) {
+  int weight[NDEV]; bool active[NDEV];
+  computeDischargeWeights(weight, active, bypass);
+  int prev = g_modeDis.active;
+  bool spreadFlag = (prev != -1 && power > g_dev[prev].maxOutput);
+  g_modeDis.spread = updateMode(g_modeDis, power, g_disChargeBelow, g_disSpreadAbove, spreadFlag);
+  if (!g_modeDis.spread) {
+    int idx = pickStickyDevice(weight, active, g_modeDis);
+    for (int i = 0; i < NDEV; i++) out[i] = 0;
+    if (idx == -1) return;
+    int a = (int)lroundf((float)power);
+    if (a > g_dev[idx].maxOutput) a = g_dev[idx].maxOutput;
+    if (a < g_dischargeStopPower) a = 0;
+    out[idx] = a;
+    return;
+  }
+  waterFillDischarge(power, weight, active, out);
+}
+
+static void distributeCharge(int power, int out[]) {
+  int weight[NDEV]; bool active[NDEV];
+  evaluateChargeCapacity(weight, active);
+  int need = -power;
+  int prev = g_modeChg.active;
+  bool spreadFlag = (prev != -1 && need > g_dev[prev].maxInputPower);
+  g_modeChg.spread = updateMode(g_modeChg, need, g_chgConcentrateBelow, g_chgSpreadAbove, spreadFlag);
+  if (!g_modeChg.spread) {
+    int idx = pickStickyDevice(weight, active, g_modeChg);
+    for (int i = 0; i < NDEV; i++) out[i] = 0;
+    if (idx == -1) return;
+    int a = (int)lroundf((float)need);
+    if (a > g_dev[idx].maxInputPower) a = g_dev[idx].maxInputPower;
+    if (a < g_reverseStopPower) a = 0;
+    out[idx] = (a > 0) ? -a : 0;
+    return;
+  }
+  waterFillCharge(power, weight, active, out);
+}
+
+static void applyBypassExcessCorrection(int h[]) {
+  int excess = 0;
+  for (int i = 0; i < NDEV; i++) {
+    DevState& st = g_s[i];
+    if (st.available && st.socLimit == 1) { int n = st.zenPower - h[i]; if (n > 0) excess += n; }
+  }
+  if (excess <= 0) return;
+  int sum = 0;
+  for (int i = 0; i < NDEV; i++) if (g_s[i].available && g_s[i].socLimit != 1 && h[i] > 0) sum += h[i];
+  if (sum <= 0) return;
+  for (int i = 0; i < NDEV; i++) {
+    if (!g_s[i].available || g_s[i].socLimit == 1 || h[i] <= 0) continue;
+    int a = (int)lroundf((float)excess * ((float)h[i] / sum));
+    h[i] -= a;
+    if (h[i] < g_dischargeStopPower) h[i] = 0;
+  }
+  logLine("Bypass-Korrektur: " + String(excess) + " W umverteilt");
+}
+
+static void planWrite(int e, Plan& p) {
+  if (e == 0) { p.acMode = 1; p.outputLimit = 0; p.inputLimit = 0; p.smartMode = 1; }
+  else if (e > 0) { p.acMode = 2; p.outputLimit = e; p.inputLimit = 0; p.smartMode = 1; }
+  else { p.acMode = 1; p.outputLimit = 0; p.inputLimit = -e; p.smartMode = 1; }
+}
+static int planSignedPower(const Plan& p) { return (p.acMode == 2) ? p.outputLimit : -p.inputLimit; }
+
+static void enforceDirectionCooldown(Plan& p, int idx) {
+  if (g_directionChangeHoldCycles <= 0) return;
+  DevState& st = g_s[idx];
+  if (p.outputLimit == 0 && p.inputLimit == 0) { st.reversalHoldCount = 0; return; }
+  if (st.realDirection == -1 || st.realDirection == p.acMode) { st.reversalHoldCount = 0; return; }
+  st.reversalHoldCount++;
+  if (st.reversalHoldCount > g_directionChangeHoldCycles) return;
+  p.acMode = 1; p.outputLimit = 0; p.inputLimit = 0; p.smartMode = 1;
+}
+static void resolveStandbySmartMode(Plan& p, int idx) {
+  DevState& st = g_s[idx];
+  bool isIdle = (p.outputLimit == 0 && p.inputLimit == 0);
+  if (!isIdle || !g_standbySmartModeZero) { st.standbyHoldCount = 0; return; }
+  st.standbyHoldCount++;
+  if (st.standbyHoldCount >= STANDBY_HOLD_CYCLES) p.smartMode = 0;
+}
+
+// applyOutputs — im DRY-RUN: nur planen + loggen, NIE schreiben
+static void applyOutputs(const int targets[]) {
+  for (int i = 0; i < NDEV; i++) {
+    DevState& st = g_s[i]; DevCfg& c = g_dev[i];
+    if (!c.dischargeAllowed && !c.reverse && c.inputLimit > 0) {
+      logLine(String("  ") + c.label + ": manuelles Laden aktiv (" + c.inputLimit + " W) - Regelung pausiert");
+      continue;
+    }
+    Plan p;
+    planWrite(targets[i], p);
+    enforceDirectionCooldown(p, i);
+    resolveStandbySmartMode(p, i);
+    int signedPow = planSignedPower(p);
+    String line = String("  ") + c.label + ": SOC " + (st.available ? String(st.soc) + "%" : String("n/a"))
+                  + " | socL " + st.socLimit + " | Ist " + st.zenPower + " W | Soll " + targets[i] + " W"
+                  + " | acMode " + p.acMode + " (" + (p.acMode == 2 ? "Export" : "Import/Idle") + ")"
+                  + (p.outputLimit == 0 && p.inputLimit == 0 ? " [Standby]" : "")
+                  + " [DRYRUN - wird nicht geschrieben]";
+    logLine(line);
+    // Realrichtung/dryRun-State wie im Shelly-DryRun nachführen (ohne Schreiben)
+    st.realDirection = p.acMode;
+    st.acMode = p.acMode;
+    st.outputLimit = signedPow;
+    st.smartMode = p.smartMode;
+  }
+}
+
+static void calculate() {
+  int sumZen = 0, sumRev = 0, availCount = 0;
+  bool anyDischargingNow = false;
+  bool seenIp[NDEV] = {false, false, false};
+  for (int i = 0; i < NDEV; i++) {
+    DevState& st = g_s[i]; DevCfg& c = g_dev[i];
+    if (!st.available) continue;
+    // unique-IP-Zählung wie im JS (a[t])
+    bool dup = false; for (int j = 0; j < i; j++) if (strcmp(g_dev[j].ip, c.ip) == 0 && st.available) dup = true;
+    if (!dup) {
+      sumZen += st.zenPower;
+      if (c.reverse && st.socLimit != 1) sumRev += st.zenPower;
+      if (st.socLimit != 1 && st.zenPower > g_dischargeStopPower) anyDischargingNow = true;
+    }
+    availCount++;
+  }
+  if (availCount == 0) { logLine("Kein Geraet erreichbar - Zyklus uebersprungen"); return; }
+
+  int l = (int)lroundf((float)(g_gridPower - g_setpoint + sumZen));
+  if (!g_smOutInit) { g_smOut = l; g_smOutInit = true; }
+  else { float f = (l < g_smOut - JUMP_THRESHOLD) ? JUMP_FACTOR : g_dampingFactor; g_smOut += f * (l - g_smOut); }
+  if (g_smOut < 0) g_smOut = 0;
+  int o = (int)lroundf(g_smOut);
+  bool fixed = (g_dischargeFixed > 0);
+  if (fixed) o = g_dischargeFixed;
+
+  int u = (int)lroundf((float)(g_gridPower - g_setpoint + sumRev));
+  if (!g_smChInit) { g_smCh = u; g_smChInit = true; }
+  else { float f = (u < g_smCh - JUMP_THRESHOLD) ? JUMP_FACTOR : g_dampingFactor; g_smCh += f * (u - g_smCh); }
+  int d = (int)lroundf(g_smCh);
+
+  bool anyReverse = false;
+  for (int i = 0; i < NDEV; i++) if (g_dev[i].reverse) anyReverse = true;
+
+  int g[NDEV] = {0, 0, 0};
+  bool bypass[NDEV] = {false, false, false};
+  if (anyReverse) {
+    bool e = (sumRev < 0);
+    if (d < 0 && (e || ((!anyDischargingNow || fixed) && d <= -g_reverseStartupPower))) {
+      distributeCharge(d, g);
+      for (int i = 0; i < NDEV; i++) if (g[i] != 0) bypass[i] = true;
+    }
+  }
+  int h[NDEV];
+  bool m = (sumZen > 0);
+  if (o >= 0 && (m || o >= g_dischargeStartupPower)) distributeDischarge(o, bypass, h);
+  else { for (int i = 0; i < NDEV; i++) h[i] = 0; }
+  applyBypassExcessCorrection(h);
+
+  int C[NDEV];
+  for (int i = 0; i < NDEV; i++) C[i] = (g[i] != 0) ? g[i] : h[i];
+
+  logLine(String("Netzsaldo: ") + g_gridPower + " W | Ist-Summe: " + sumZen + " W | Regelsignal: " + o
+          + (fixed ? " W [FIX]" : " W") + " | Ladekorrektur: " + (d - o) + " W");
+
+  if (g_idleSkipEnabled) {
+    bool within = true;
+    for (int i = 0; i < NDEV; i++) {
+      DevState& st = g_s[i]; if (!st.available) continue;
+      if (st.outputLimit == -1 || st.acMode == -1) { within = false; break; }
+      int want = (C[i] > 0) ? 2 : 1;
+      if (want != st.acMode) { within = false; break; }
+      if (abs(C[i] - st.outputLimit) >= g_hysteresis) { within = false; break; }
+    }
+    if (g_idleSkipActiveThisCycle) {
+      if (!within) { g_idleSkipRemaining = 0; g_idleUnchangedCount = 0; }
+    } else {
+      if (within) { g_idleUnchangedCount++; if (g_idleUnchangedCount >= g_idleSkipCyclesUnchanged) { g_idleSkipRemaining = IDLE_SKIP_CYCLES; g_idleUnchangedCount = 0; } }
+      else g_idleUnchangedCount = 0;
+    }
+  }
+  applyOutputs(C);
+}
+
+// ---------------------------------------------------------------- Zyklus
+static unsigned long g_lastCycle = 0;
+static void runCycle() {
+  if (g_idleSkipEnabled && g_idleSkipRemaining > 0) {
+    g_idleSkipRemaining--;
+    g_idleSkipActiveThisCycle = true;
+    readGridPower();
+    calculate();
+    return;
+  }
+  g_idleSkipActiveThisCycle = false;
+  for (int i = 0; i < NDEV; i++) g_s[i].available = false;
+  for (int i = 0; i < NDEV; i++) readDevice(i);
+  readGridPower();
+  calculate();
+}
+
+// ---------------------------------------------------------------- HTTP-Server
+WebServer server(80);
+static void addCors() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Headers", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+}
+static void sendJson(int code, const String& b) { server.send(code, "application/json", b); }
+
+static String buildStatus() {
+  JsonDocument d;
+  JsonObject grid = d["grid"].to<JsonObject>();
+  grid["power"] = g_gridPower; grid["online"] = g_gridOnline;
+  JsonArray hubs = d["hubs"].to<JsonArray>();
+  for (int i = 0; i < NDEV; i++) {
+    DevState& s = g_s[i];
+    JsonObject h = hubs.add<JsonObject>();
+    h["id"] = i; h["soc"] = s.soc; h["power"] = s.zenPower; h["acMode"] = s.acMode;
+    h["socLimit"] = s.socLimit; h["gridReverse"] = s.gridReverse; h["pv"] = s.solarIn;
+    h["minVol"] = 0; h["online"] = s.available; h["home"] = s.home; h["gridIn"] = s.gridIn;
+    h["packIn"] = s.packIn; h["packOut"] = s.packOut;
+    h["socSet"] = s.socSet / 10;          // Gerät: 1000 -> 100 %
+    h["minSocHw"] = s.minSocHw / 10;      // Gerät: 450 -> 45 %
+    h["temp"] = (s.temp - 2731) / 10;     // hyperTmp 2951 -> 22 °C
+    h["gridOffModeHw"] = s.gridOffModeHw; h["heatState"] = s.heatState;
+    h["packTempLow"] = 0; h["isError"] = s.isError; h["packs"].to<JsonArray>(); h["offGrid"] = s.offGrid;
+  }
+  String out; serializeJson(d, out); return out;
+}
+static String buildConfig() {
+  JsonDocument d;
+  d["version"] = "4.9.0"; d["kvs"] = true;
+  d["setpoint"] = g_setpoint;
+  d["hysteresis"] = g_hysteresis;
+  d["dischargeFixed"] = g_dischargeFixed;
+  d["dischargeStartupPower"] = g_dischargeStartupPower;
+  d["dischargeResetMargin"] = g_dischargeResetMargin;
+  JsonObject wd = d["watchdog"].to<JsonObject>();
+  wd["enabled"] = true; wd["minVoltWarn"] = 2.9; wd["minVoltReset"] = 3.1;
+  d["kvsHost"] = nullptr;
+  JsonArray devs = d["devices"].to<JsonArray>();
+  for (int i = 0; i < NDEV; i++) {
+    JsonObject o = devs.add<JsonObject>();
+    o["id"] = i; o["ip"] = g_dev[i].ip; o["label"] = g_dev[i].label;
+    o["minSoc"] = g_dev[i].minSoc; o["maxSoc"] = g_dev[i].maxSoc;
+    o["maxOutput"] = g_dev[i].maxOutput; o["maxInputPower"] = g_dev[i].maxInputPower;
+    o["inputLimit"] = g_dev[i].inputLimit; o["dischargeAllowed"] = g_dev[i].dischargeAllowed;
+    o["reverse"] = g_dev[i].reverse; o["watch"] = true;
+    o["gridOffMode"] = nullptr; o["lastFull"] = 0;
+  }
+  String out; serializeJson(d, out); return out;
+}
+
+static void h_config() { addCors(); if (server.method() == HTTP_OPTIONS) { server.send(204); return; } sendJson(200, buildConfig()); }
+static void h_status() { addCors(); if (server.method() == HTTP_OPTIONS) { server.send(204); return; } sendJson(200, buildStatus()); }
+static void h_kvs() {
+  addCors();
+  if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+  String data = server.arg("data");
+  if (!data.length()) { sendJson(400, "{\"success\":false,\"error\":\"missing data param\"}"); return; }
+  JsonDocument in;
+  if (deserializeJson(in, data)) { sendJson(400, "{\"success\":false,\"error\":\"invalid json\"}"); return; }
+  int n = 0;
+  for (JsonPair kv : in.as<JsonObject>()) {
+    if (strncmp(kv.key().c_str(), "zdmc_", 5) != 0) continue;
+    kvsDoc[kv.key()] = kv.value(); n++;
+  }
+  if (n) { kvsSave(); applyKvsOverrides(); }
+  sendJson(200, String("{\"success\":true,\"changed\":") + n + "}");
+  logLine("KVS via API geaendert: " + String(n));
+}
+static void h_log() {
+  String out;
+  for (int i = 0; i < LOG_LINES; i++) {
+    int idx = (g_logIdx + i) % LOG_LINES;
+    if (g_log[idx].length()) out += g_log[idx] + "\n";
+  }
+  server.send(200, "text/plain; charset=utf-8", out);
+}
+static void h_root() {
+  server.send(200, "text/html",
+    "<html><body><h3>Zendure-Controller Arduino (DRY-RUN)</h3><ul>"
+    "<li><a href='/script/1/status_api'>status_api</a></li>"
+    "<li><a href='/script/1/config_api'>config_api</a></li>"
+    "<li><a href='/log'>/log</a></li></ul></body></html>");
+}
+
+// ---------------------------------------------------------------- setup/loop
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+  Serial.println("\n=== Zendure-Controller Arduino (DRY-RUN) ===");
+
+  JUMP_THRESHOLD = min(3 * g_hysteresis, 50);
+  CONCENTRATE_HOLD_CYCLES = max(5, (int)lroundf((float)g_concentrateHoldMinutes * 60000.0f / g_interval));
+  IDLE_SKIP_CYCLES = max(3, (int)lroundf((float)g_idleSkipMaxSkipSeconds * 1000.0f / g_interval));
+
+  kvsLoad();
+  applyKvsOverrides();
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) { delay(300); Serial.print("."); }
+  Serial.println();
+  if (WiFi.status() == WL_CONNECTED) { Serial.print("WiFi OK, IP: "); Serial.println(WiFi.localIP()); }
+
+  server.on("/", h_root);
+  server.on("/script/1/config_api", h_config);
+  server.on("/script/1/status_api", h_status);
+  server.on("/script/1/kvs_set_api", h_kvs);
+  server.on("/log", h_log);
+  server.on("/rpc/Sys.GetConfig", []() { sendJson(201, "{\"script\":1,\"cfg_rev\":1}"); });
+  server.on("/rpc/Shelly.GetStatus", h_status);
+  server.on("/status", h_status);
+  server.onNotFound([]() {
+    String u = server.uri();
+    if (u.endsWith("/config_api")) { h_config(); return; }
+    if (u.endsWith("/status_api")) { h_status(); return; }
+    if (u.endsWith("/kvs_set_api")) { h_kvs(); return; }
+    sendJson(404, "{\"error\":\"not found\"}");
+  });
+  server.begin();
+  Serial.println("WebServer laeuft auf Port 80");
+
+  // ---- OTA (WLAN-Update): Pi baut den Sketch und schickt das .bin per espota
+  ArduinoOTA.setHostname("zendure-controller");
+  ArduinoOTA.setPassword("zendure-ota");
+  ArduinoOTA.onStart([]() { logLine("OTA: Update startet"); });
+  ArduinoOTA.onEnd([]() { logLine("OTA: fertig"); });
+  ArduinoOTA.onError([](ota_error_t e) { logLine(String("OTA-Fehler: ") + (int)e); });
+  ArduinoOTA.begin();
+  Serial.print("OTA bereit, Hostname: zendure-controller, IP: "); Serial.println(WiFi.localIP());
+}
+
+void loop() {
+  server.handleClient();
+  ArduinoOTA.handle();
+  if (millis() - g_lastCycle >= (unsigned long)g_interval) {
+    g_lastCycle = millis();
+    runCycle();
+  }
+}
