@@ -28,6 +28,23 @@ Validierung wird der Schreibmodus aktiviert.
 Alle Beispiel-Konfigurationen enthalten **Platzhalter** (`<SOLARFLOW-1-IP>`,
 `<SMARTMETER-IP>`, `<PHONE>`, …) — vor dem Start die eigenen Werte eintragen.
 
+## Kompatibilität mit den Surfer-Tools
+
+Die von beiden Varianten bereitgestellten Endpunkte sind **kompatibel mit
+Surfers Werkzeugen** — Dashboard, Zeitplan und Logger funktionieren damit
+weiter:
+
+- **Dashboard** (zendure_proxy + zendure-dashboard) — liest `config_api`/`status_api`,
+  schreibt `kvs_set_api` (im Proxy `shelly_ip` auf den Pi bzw. ESP zeigen)
+- **Zeitplan** (`zeitplan.py`) — nutzt `kvs_set_api`/`config_api`
+- **Logger / Auswertung** (Log-Grabber, Script-Poller, `stat/auswertung`)
+- **ts_bridge** (ThingSpeak/ThingsBoard)
+
+**Hinweis:** Der **Multi-Configurator** braucht die Shelly-Script-RPC
+(`Script.*`) — das geht nur mit der **Pi-Variante** (bzw. dem ursprünglichen
+Shelly). Die Arduino-Variante hat kein JS-Script; dort laufen Konfig-Änderungen
+über `kvs_set_api` (Dashboard) oder direkt im Sketch.
+
 ## Lizenz
 
 MIT — siehe `LICENSE`.

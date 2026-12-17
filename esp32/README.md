@@ -82,6 +82,14 @@ liegen als JSON-Blob im NVS (Preferences) und werden über
 `/script/1/kvs_set_api?data=<json>&by=dash` gesetzt.
 Sie überstehen einen Neustart.
 
+## Kompatibilität mit den Surfer-Tools
+
+Die Endpunkte sind kompatibel mit Surfers Werkzeugen — Das **Dashboard**
+(zendure_proxy), der **Zeitplan**, die **Logger** (Log-Grabber, Script-Poller,
+`stat/auswertung`) und **ts_bridge** funktionieren damit wie mit dem Shelly/Pi.
+Im Proxy (`zendure_proxy_config.json`) dazu `shelly_ip` auf die ESP-IP setzen
+(`shelly_script_id`: beliebig, z. B. 1).
+
 ## Bekannte Grenzen
 
 - Der **Multi-Configurator** (Shelly-Script-RPC `Script.*`) funktioniert nicht —
