@@ -64,6 +64,9 @@ let CTRL, WATCH;
 function loadScripts(){
   CTRL = loadAndInject(CTRL_JS, "ctrl.js");
   WATCH = loadAndInject(WATCH_JS, "zdw.js");
+  // Virtuelle Script-API: Code = injizierte Fassung (mit cfg/*.js), damit der
+  // Configurator die echten aktuellen CONFIG-Werte sieht.
+  try { for (const s of VSCRIPTS) { if (s.id === 1) s.code = CTRL; else if (s.id === 2) s.code = WATCH; } } catch(e){}
   // Controller zuerst (ruft printBanner + startet Regel-Takt via Timer)
   runScript("(function(){\n"+CTRL+"\n}).call(this);");
   // Watchdog (registriert config_api/status_api/kvs_set_api)
@@ -74,6 +77,127 @@ function loadScripts(){
 // ---------- HTTP-Server ----------
 const PORT = parseInt(process.env.ZDMC_PORT||"80",10);
 function jsonHeaders(){ return [["Content-Type","application/json"],["Access-Control-Allow-Origin","*"]]; }
+
+// ---------- Virtuelle Script-API (für den Multi-Configurator) ----------
+// Der Configurator spricht Shelly-RPC: POST /rpc  {"id":1,"method":"Script.List","params":{...}}
+// Wir halten zwei virtuelle Scripte (Controller + Watchdog) aus src/*.js und
+// bedienen Script.List / GetCode / PutCode / Create / Delete / SetConfig /
+// Start / Stop / GetStatus / GetConfig.
+let VSCRIPTS = [
+  { id: 1, name: "controller",    enable: true, running: true, code: null, srcFile: CTRL_JS },
+  { id: 2, name: "zendash_watch", enable: true, running: true, code: null, srcFile: WATCH_JS }
+];
+let vNextId = 3;
+let vRestartPending = false;
+
+function vGetCode(s){
+  if(typeof s.code === "string") return s.code;
+  try { s.code = fs.readFileSync(s.srcFile, "utf8"); } catch(e){ s.code = ""; }
+  return s.code;
+}
+
+// CONFIG-Block-Grenzen [start,end) im Code finden (für Upload → cfg schreiben)
+function findConfigRange(code){
+  const m = code.search(/\blet\s+CONFIG\s*=\s*\{/);
+  if(m < 0) return null;
+  const ob = code.indexOf("{", m);
+  let depth = 1, i = ob + 1;
+  while(i < code.length && depth > 0){
+    const c = code[i];
+    if(c === "\"" || c === "'"){ const q = c; i++; while(i < code.length && code[i] !== q){ if(code[i] === "\\") i++; i++; } }
+    else if(c === "/" && code[i+1] === "/"){ const j = code.indexOf("\n", i); i = j < 0 ? code.length : j; continue; }
+    else if(c === "/" && code[i+1] === "*"){ const j = code.indexOf("*/", i+2); i = j < 0 ? code.length : j + 2; continue; }
+    else if(c === "{") depth++;
+    else if(c === "}"){ depth--; if(depth === 0){ i++; if(code[i] === ";") i++; break; } }
+    i++;
+  }
+  return [m, i];
+}
+
+// Nach einem Upload (Start eines Scripts mit Code): Dateien schreiben + Neustart
+function vApplyUpload(s){
+  const code = vGetCode(s);
+  if(!code || code.length < 100) return;
+  const isCtrl = code.indexOf("zdmc-controller") >= 0;
+  const isWatch = code.indexOf("zdmc-zendash-watch") >= 0;
+  if(!isCtrl && !isWatch) return;   // fremdes Script → nicht anwenden
+  try {
+    if(isCtrl){
+      fs.writeFileSync(CTRL_JS, code, "utf8");
+      const r = findConfigRange(code);
+      if(r) fs.writeFileSync(path.join(CFG_DIR, "ctrl.js"), code.slice(r[0], r[1]) + "\n", "utf8");
+      console.log("[main] Script-Upload: controller.js + cfg/ctrl.js übernommen");
+    } else {
+      fs.writeFileSync(WATCH_JS, code, "utf8");
+      const r = findConfigRange(code);
+      if(r) fs.writeFileSync(path.join(CFG_DIR, "zdw.js"), code.slice(r[0], r[1]) + "\n", "utf8");
+      console.log("[main] Script-Upload: zendash_watch_mini.js + cfg/zdw.js übernommen");
+    }
+    if(!vRestartPending){
+      vRestartPending = true;
+      setTimeout(() => { console.log("[main] Neustart nach Script-Upload"); process.exit(0); }, 600);
+    }
+  } catch(e){ console.log("[main] Upload-Übernahme Fehler: " + e); }
+}
+
+function scriptApi(method, params){
+  const find = (id) => VSCRIPTS.find(s => s.id === Number(id));
+  if(method === "Script.List"){
+    return { scripts: VSCRIPTS.map(s => ({ id: s.id, name: s.name, running: !!s.running, enable: !!s.enable })) };
+  }
+  if(method === "Script.GetStatus"){
+    const s = find(params.id);
+    return { id: params.id, running: !!(s && s.running), enable: !!(s && s.enable) };
+  }
+  if(method === "Script.GetConfig"){
+    const s = find(params.id);
+    return { id: params.id, name: s ? s.name : "", enable: !!(s && s.enable) };
+  }
+  if(method === "Script.GetCode"){
+    const s = find(params.id);
+    if(!s) throw new Error("no script with id " + params.id);
+    const buf = Buffer.from(vGetCode(s), "utf8");
+    const off = Math.max(0, params.offset | 0);
+    const len = Math.max(0, params.len | 0);
+    let end = Math.min(buf.length, off + len);
+    // kein Multibyte-Zeichen zerschneiden
+    while(end > off && end < buf.length && (buf[end] & 0xC0) === 0x80) end--;
+    return { data: buf.slice(off, end).toString("utf8"), left: buf.length - end };
+  }
+  if(method === "Script.PutCode"){
+    const s = find(params.id);
+    if(!s) throw new Error("no script with id " + params.id);
+    const chunk = String(params.code == null ? "" : params.code);
+    if(params.append) s.code = vGetCode(s) + chunk; else s.code = chunk;
+    return {};
+  }
+  if(method === "Script.SetConfig"){
+    const s = find(params.id);
+    if(s && params.config){
+      if(typeof params.config.name === "string") s.name = params.config.name;
+      if(typeof params.config.enable === "boolean") s.enable = params.config.enable;
+    }
+    return {};
+  }
+  if(method === "Script.Start"){
+    const s = find(params.id);
+    if(s){ s.running = true; vApplyUpload(s); }
+    return {};
+  }
+  if(method === "Script.Stop"){
+    const s = find(params.id); if(s) s.running = false; return {};
+  }
+  if(method === "Script.Create"){
+    const id = vNextId++;
+    VSCRIPTS.push({ id, name: String(params.name || ("script" + id)), enable: true, running: false, code: "", srcFile: null });
+    return { id };
+  }
+  if(method === "Script.Delete"){
+    VSCRIPTS = VSCRIPTS.filter(s => s.id !== Number(params.id));
+    return {};
+  }
+  throw new Error("unknown method " + method);
+}
 
 function handle(req, res){
   const url = req.url || "/";
@@ -90,6 +214,24 @@ function handle(req, res){
 
   // CORS-Preflight
   if(method==="OPTIONS"){ t.code=200; t.headers=jsonHeaders(); t.body=""; t.send(); return; }
+
+  // POST /rpc — JSON-RPC wie Shelly (Multi-Configurator: Script.*-Methoden)
+  if(method==="POST" && pathOnly==="/rpc"){
+    let body = "";
+    req.on("data", c => { body += c; if(body.length > 4194304) req.destroy(); });
+    req.on("end", () => {
+      let j; 
+      try { j = JSON.parse(body || "{}"); } catch(e){ t.code=400; t.headers=jsonHeaders(); t.body=JSON.stringify({error:"invalid json"}); t.send(); return; }
+      const rid = (j.id !== undefined ? j.id : 1);
+      try {
+        const result = scriptApi(String(j.method || ""), j.params || {});
+        t.code=200; t.headers=jsonHeaders(); t.body=JSON.stringify({ id: rid, result: result }); t.send();
+      } catch(err){
+        t.code=200; t.headers=jsonHeaders(); t.body=JSON.stringify({ id: rid, error: { code: -1, message: String(err && err.message || err) } }); t.send();
+      }
+    });
+    return;
+  }
 
   // RPC-/status-Pfade
   if(pathP==="/status"){ t.code=200; t.headers=jsonHeaders(); t.body=JSON.stringify({apower:0,a_act_power:0,total_act_power:0}); t.send(); return; }

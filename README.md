@@ -75,14 +75,16 @@ Alle Beispiel-Konfigurationen enthalten **Platzhalter** (`<SOLARFLOW-1-IP>`,
 - **ts_bridge** (ThingSpeak / ThingsBoard)
 - **Auswertung** (`analyse.py` / `bericht.py`) — braucht eine Logdatei; dafür den
   passenden Log-Grabber verwenden (Pi: `pi_log_grabber.py`, ESP32: `esp_log_grabber.py`)
+- **Multi-Configurator** — bei der **Pi-Variante** (die Script-API `Script.*` ist
+  in `main.js` als Emulation eingebaut: der Configurator liest/ändert die
+  CONFIG im Script)
 
 **Nicht kompatibel (Shelly-spezifisch):**
 
 - **`shelly_log_grabber.py`** von Surfer — verbindet sich per WebSocket auf eine
   Shelly (`/debug/log`); mit Pi/ESP nicht nutzbar → die o. g. Grabber nutzen
 - **Script-Poller** (`Script.GetStatus`) — nur für Shelly-Geräte
-- **Multi-Configurator** — braucht die Shelly-Script-RPC (`Script.*`); beim
-  ESP nicht vorhanden, bei der Pi-Variante nur als Shim
+- **Multi-Configurator** — beim ESP nicht vorhanden (kein JS-Script)
 - **Surfers Auto-Updater** (JS von GitHub) — beim ESP nicht nutzbar → `ota_update.sh`
 
 ## Lizenz
