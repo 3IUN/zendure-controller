@@ -88,5 +88,23 @@ starten:
 ```
 
 → öffnet http://127.0.0.1:8787 (Host im Configurator: `127.0.0.1`).
-Die Pi-Variante beantwortet die Script-API (`POST /rpc` → `Script.*`) —
+Die Node-Variante beantwortet die Script-API (`POST /rpc` → `Script.*`) —
 der Configurator liest/ändert die CONFIG also direkt.
+
+## Auto-Update (Surfer)
+
+Surfers `auto_update.py` (liegt im Configurator-Ordner:
+`local_helper/auto_update.py`) läuft auch auf Windows — es nutzt denselben
+Helfer + die Script-API. Beide Scripte liegen in **einem** Prozess, deshalb für
+`--ctrl` und `--zdw` dieselbe IP (`127.0.0.1`):
+
+```powershell
+# Helfer muss laufen (configurator.ps1 in einem anderen Fenster)
+python auto_update.py --ctrl 127.0.0.1 --zdw 127.0.0.1 --pruefen
+python auto_update.py --ctrl 127.0.0.1 --zdw 127.0.0.1 --immer --fremde behalten
+```
+
+Der Upload wird übernommen (Dateien schreiben + Dienst-Neustart nach ~12 s).
+Hinweis: `--suite` (Update der lokalen Configurator-Installation selbst) ist auf
+die Linux-Installation ausgelegt; der Script-Upload (`--ctrl`/`--zdw`) läuft
+auch auf Windows.
