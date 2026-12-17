@@ -20,6 +20,24 @@ und ist kompatibel mit dem Surfer-Dashboard/Proxy.
   minSoc/gridOffMode/inputLimit nach KVS-Änderungen
 - WebServer auf Port 80 mit den Endpunkten des Surfer-Dashboards
 
+## Dry-Run
+
+Der Sketch ist standardmäßig im **Dry-Run**: er rechnet und loggt nur
+(`[DRYRUN] ...`), schickt aber keine Schreibbefehle an die Geräte.
+
+Ausschalten: im Sketch
+
+```cpp
+static const bool FORCE_DRY_RUN = true;   // -> false
+```
+
+auf `false` setzen, neu bauen und flashen (`ota_update.sh <IP>`).
+
+**Wichtig:** Nur **eine** Regelung scharf haben — wenn noch eine andere Regelung
+läuft (z. B. Pi-Variante, HEMS, Shelly-Controller, …), diese vorher stoppen.
+Sonst schreiben zwei Regler gegeneinander. Nach dem Umschalten im Log prüfen,
+dass keine `[DRYRUN]`-Zeilen mehr kommen.
+
 ## Getestete Boards
 
 - **ESP32-S3** (4 MB Flash): Standard-Schema, ~90 % Flash

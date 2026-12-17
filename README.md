@@ -44,11 +44,24 @@ Der Netzsaldo kommt aus der konfigurierten Grid-Quelle:
 Beim ESP (Arduino): `GRID_JSON_URL` setzen (leer = Shelly-3EM-Modus),
 `GRID_JSON_FIELD`, `GRID_JSON_INVERT`.
 
-## Sicherheit
+## Sicherheit: Dry-Run
 
-Beide Varianten starten im **dryRun** (Pi: `dryRun`, ESP: `FORCE_DRY_RUN`):
-es wird nur gerechnet/geloggt, nie an die Geräte geschrieben. Erst nach
-erfolgreicher Validierung wird der Schreibmodus aktiviert.
+Beide Varianten starten im **Dry-Run**: Der Regler rechnet komplett durch
+(Netzsaldo lesen, Geräte lesen, Regelsignal und Verteilung berechnen), schickt
+aber **keine** Schreibbefehle an die Geräte — er loggt nur, was er tun würde
+(`[DRYRUN] ...`).
+
+**Ausschalten (scharf schalten):**
+
+- **ESP32 (Arduino):** im Sketch `static const bool FORCE_DRY_RUN = true;`
+  auf `false` setzen, neu bauen + flashen (`ota_update.sh <IP>`).
+- **Pi (Node):** `dryRun: false` pro Gerät in `cfg/ctrl.js`; danach `./update.sh`
+  bzw. den Dienst neu starten.
+
+**Wichtig:** Immer nur **eine** Regelung scharf haben. Läuft noch eine andere
+Regelung (z. B. Pi-Variante, HEMS, Shelly-Controller, …), diese vorher stoppen —
+sonst schreiben zwei Regler gegeneinander. Nach dem Umschalten im Log prüfen:
+keine `[DRYRUN]`-Zeilen mehr, Schreibbefehle werden quittiert.
 
 Alle Beispiel-Konfigurationen enthalten **Platzhalter** (`<SOLARFLOW-1-IP>`,
 `<SMARTMETER-IP>`, `<PHONE>`, …) — vor dem Start die eigenen Werte eintragen.
