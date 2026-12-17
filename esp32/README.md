@@ -15,6 +15,9 @@ und ist kompatibel mit dem Surfer-Dashboard/Proxy.
   Sticky-Device, Water-Fill, Bypass-Korrektur, Richtungs-Cooldown,
   Standby-smartMode, Idle-Skip, KVS-Overrides)
 - **Dry-Run**: schreibt nie ans Gerät (nur `[DRYRUN]`-Log)
+- **SoC-Sync**: schreibt `socSet` (maxSoc) und `minSoc` an die Geräte, hält
+  `gridReverse` dynamisch (alle voll → 2, wieder Luft → 1) und synct
+  minSoc/gridOffMode/inputLimit nach KVS-Änderungen
 - WebServer auf Port 80 mit den Endpunkten des Surfer-Dashboards
 
 ## Getestete Boards
@@ -52,6 +55,7 @@ Im Sketch `zendure_controller_arduino/zendure_controller_arduino.ino`:
 | `GRID_IP` / `GRID_EM_ID` | Netzmessgerät (Shelly-3EM-Modus); alternativ `GRID_JSON_*` (s. u.) |
 | `g_dev[].label` | frei wählbare Namen für Log/Status |
 | `ArduinoOTA.setPassword(...)` | OTA-Passwort (ändern!) |
+| `LOC_LAT` / `LOC_LON` | Standort (Grad) für Sonnenzeiten im Zeitplan (z. B. 52.52 / 13.405) |
 
 Alle IPs/Passwörter sind als **Platzhalter** vorgegeben und müssen angepasst werden.
 
