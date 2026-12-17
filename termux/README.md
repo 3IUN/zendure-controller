@@ -5,7 +5,7 @@ Alles auf dem Handy in Termux: die **Python-Seite** der Surfer-Suite
 `stat/auswertung/analyse.py` Tagesauswertung, `zeitplan.py`, `ts_bridge.py`)
 **und** die beiden Shelly-Scripts als **Node-Prozess** (`controller.js` +
 `zendash_watch_mini.js` mit `shelly_shim.js` + `main.js` — dieselbe Node-Variante
-wie [`../pi/`](../pi/), nur ohne systemd).
+wie auf dem Pi, nur ohne systemd).
 
 > Basiert auf den Scripts von surfer1264:
 > [https://github.com/surfer1264/Zendure-Stuff](https://github.com/surfer1264/Zendure-Stuff) (MIT)
@@ -54,9 +54,8 @@ termux-setup-storage
 ## 2. Dateien holen
 
 ```bash
-# 1) Node-Controller (aus diesem Repo: der Ordner termux/ = fertiges Verzeichnis)
-git clone --depth 1 https://github.com/3IUN/zendure-controller.git ~/zendure-repo
-cp -r ~/zendure-repo/termux ~/zendure-controller
+# 1) Node-Controller: dieser Ordner ist bereits das Controller-Verzeichnis
+cp -r . ~/zendure-controller
 
 # 2) Python-Seite der Suite (von Surfer)
 git clone --depth 1 https://github.com/surfer1264/Zendure-Stuff.git /tmp/zs
@@ -76,7 +75,7 @@ Verzeichnis `~/zendure-controller` (die beiden JS sind drin):
 
 ## 3. Configs (vor dem ersten Start)
 
-Die echten Configs sind **nicht** im Repo (enthalten eigene IPs/Passwörter).
+Die echten Configs sind **nicht** enthalten (enthalten eigene IPs/Passwörter).
 Wer umzieht, nimmt seine vorhandenen `ctrl.js`/`zdw.js` mit; wer neu anfängt,
 kopiert die Beispiele:
 
@@ -88,8 +87,10 @@ cp cfg/zdw.example.js  cfg/zdw.js
 
 Dann in beiden Dateien die Platzhalter ersetzen (`<SOLARFLOW-1-IP>`,
 `<SMARTMETER-IP>`, …). Die `devices`-Liste kann beliebig viele (1 bis n)
-Speicher haben. Netzmessung ist frei wählbar (`gridSource`: Shelly 3EM remote /
-lokal / beliebiger HTTP-JSON-Zähler — siehe `../pi/ANLEITUNG.md`, Abschnitt 4).
+Speicher haben. Netzmessung ist frei wählbar (`gridSource`:
+`remote` = Shelly 3EM per `/rpc/EM.GetStatus` + `gridSourceIp`,
+`local` = EM-Komponente auf demselben Gerät, `http_json` = beliebiger Zähler
+mit `gridSourceUrl`, `gridSourceField`, `gridSourceInvert`).
 
 ## 4. Start
 

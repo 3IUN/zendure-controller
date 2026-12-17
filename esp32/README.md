@@ -80,9 +80,9 @@ Alle IPs/Passwörter sind als **Platzhalter** vorgegeben und müssen angepasst w
 ## Bauen & flashen (USB)
 
 ```bash
-cd esp32
-arduino-cli compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc" zendure_controller_arduino
-arduino-cli upload  --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc" -p /dev/ttyACM0 zendure_controller_arduino
+cd zendure_controller_arduino
+arduino-cli compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc" .
+arduino-cli upload  --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc" -p /dev/ttyACM0 .
 ```
 
 - `CDCOnBoot=cdc` → Serial/Log über USB-CDC.
@@ -165,9 +165,9 @@ Analyse-Regex passt.)
 **Dateien:** `esp_log_grabber.py`, `zendure-esp-log-grabber.service`
 
 ```bash
-# auf dem Pi
-sudo cp esp32/esp_log_grabber.py /opt/zendure/Script_poller/esp_log_grabber.py
-sudo cp esp32/zendure-esp-log-grabber.service /etc/systemd/system/
+# auf dem Pi (dieser Ordner = ESP-Paket)
+sudo cp esp_log_grabber.py /opt/zendure/Script_poller/esp_log_grabber.py
+sudo cp zendure-esp-log-grabber.service /etc/systemd/system/
 #   -> in der Unit ESP_IP anpassen (Environment=ESP_IP=<ESP-IP>)
 sudo systemctl daemon-reload
 sudo systemctl enable --now zendure-esp-log-grabber

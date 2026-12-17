@@ -697,11 +697,11 @@ Das übernimmt `pi_log_grabber.py`: es folgt dem journald-Stream des Dienstes
 (`journalctl -u zendure-controller-pi -f -o cat`) und schreibt jede Zeile mit
 Zeitstempel + `[Script 1]`-Präfix in die Tagesdatei (Rotation bei Tageswechsel).
 
-**Datei:** `/opt/zendure/Script_poller/pi_log_grabber.py` (liegt im Repo unter
-`pi/Script_poller/pi_log_grabber.py`) — `LOG_FILE` auf den gewünschten
+**Datei:** `/opt/zendure/Script_poller/pi_log_grabber.py` (liegt in diesem Paket
+unter `Script_poller/pi_log_grabber.py`) — `LOG_FILE` auf den gewünschten
 stat-Ordner zeigen (Standard: `/opt/zendure/stat/shelly_debug.log`).
 
-**systemd-Unit** (`pi/shelly-log-grabber.service` → `/etc/systemd/system/`):
+**systemd-Unit** (`shelly-log-grabber.service` → `/etc/systemd/system/`):
 
 ```ini
 [Unit]
@@ -724,7 +724,7 @@ WantedBy=multi-user.target
 **Installieren + starten:**
 
 ```bash
-sudo cp /opt/zendure/Script_poller/shelly-log-grabber.service /etc/systemd/system/   # (Datei aus dem Repo: pi/shelly-log-grabber.service)
+sudo cp /opt/zendure/Script_poller/shelly-log-grabber.service /etc/systemd/system/   # (Datei aus diesem Paket: shelly-log-grabber.service)
 sudo systemctl daemon-reload
 sudo systemctl enable --now shelly-log-grabber
 journalctl -u shelly-log-grabber -f          # Grabber-Log
@@ -736,7 +736,7 @@ tail -f /opt/zendure/stat/shelly_debug_$(date +%y%m%d).log   # Tagesdatei
 unter `/bericht_zendure`.
 
 Hinweis: `pi_log_grabber.py` ist **eine eigene Pi-Ergänzung** (nicht von
-surfer1264) — deshalb liegt sie hier im Repo; `analyse.py`/`bericht.py` sind
+surfer1264) — deshalb liegt sie hier im Paket; `analyse.py`/`bericht.py` sind
 aus Surfers Suite.
 
 ---

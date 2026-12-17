@@ -1,7 +1,7 @@
 # Zendure-Controller — Windows (Node.js)
 
-Die **Node-Variante** (wie `pi/`) läuft auch nativ auf Windows. Der ESP32-Sketch
-ist Firmware und nicht Teil dieser Variante.
+Die **Node-Variante** des Zendure-Controllers läuft nativ auf Windows
+(Node.js). Der ESP32-Sketch ist Firmware und nicht Teil dieses Pakets.
 
 ## Voraussetzungen
 
@@ -12,23 +12,26 @@ ist Firmware und nicht Teil dieser Variante.
 
 ## Ordner anlegen
 
-Alles aus dem Repo in einen Ordner kopieren, z. B. `C:\zendure-controller\`:
+Alle Dateien aus diesem Paket in einen Ordner kopieren, z. B. `C:\zendure-controller\`:
 
 ```
 C:\zendure-controller\
-  main.js, shelly_shim.js, codehash.py        (aus pi/)
-  run.ps1, install-service.ps1, update.ps1,
-  configurator.ps1                            (aus windows/)
-  src\controller.js, src\zendash_watch_mini.js   (Surfer-Scripts, s. u.)
-  cfg\ctrl.js, cfg\zdw.js                        (aus pi\cfg\*.example.js)
+  main.js, shelly_shim.js, codehash.py
+  run.ps1, install-service.ps1, update.ps1, configurator.ps1
+  src\controller.js, src\zendash_watch_mini.js   (Surfer-Scripts, MIT — schon dabei)
+  cfg\ctrl.example.js, cfg\zdw.example.js
 ```
 
-- `cfg\ctrl.example.js` → `cfg\ctrl.js` und `cfg\zdw.example.js` → `cfg\zdw.js`
-  kopieren und die **Platzhalter** (`<SOLARFLOW-1-IP>`, `<SMARTMETER-IP>`, …)
-  ersetzen.
-- `src\controller.js` + `src\zendash_watch_mini.js` kommen von Surfer
-  (`surfer1264/Zendure-Stuff`) — entweder aus dessen Repo holen oder
-  `update.ps1` einmal laufen lassen (lädt sie aus dem Manifest).
+Dann die Configs anlegen:
+
+```powershell
+copy cfg\ctrl.example.js cfg\ctrl.js
+copy cfg\zdw.example.js  cfg\zdw.js
+```
+
+und die **Platzhalter** (`<SOLARFLOW-1-IP>`, `<SMARTMETER-IP>`, …) ersetzen.
+`src\controller.js` + `src\zendash_watch_mini.js` sind bereits enthalten; später
+kann `update.ps1` sie aus Surfers Manifest aktualisieren.
 
 ## Start (Test)
 
