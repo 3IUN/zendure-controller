@@ -11,6 +11,8 @@ unverändert, plus einen Shelly-API-Shim (`shelly_shim.js`) und `main.js`.
 **Die vollständige Schritt-für-Schritt-Anleitung steht in
 [`ANLEITUNG.md`](ANLEITUNG.md).**
 
+Dieselbe Node-Variante läuft auch unter **Windows** → [`../windows/README.md`](../windows/README.md).
+
 ## Dateien
 
 | Datei | Zweck |
