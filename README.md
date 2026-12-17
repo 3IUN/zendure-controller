@@ -20,7 +20,7 @@ installieren):
 | ESP32 (Arduino/C++) | [`esp32/`](esp32/README.md) | ESP32-S3, ESP32-C3 |
 | Raspberry Pi (Node.js) | [`pi/`](pi/ANLEITUNG.md) | Raspberry Pi, systemd |
 | Windows (Node.js) | [`windows/`](windows/README.md) | Windows, Node.js + PowerShell |
-| Termux (Node.js + Python-Suite) | [`termux/`](termux/README.md) | Android/Termux, ganz ohne Shelly |
+| Termux (Node.js + Python-Suite) | [`termux/`](termux/README.md) | Android/Termux |
 
 Alle Varianten stellen die **Surfer-Dashboard/Proxy-kompatiblen Endpunkte**
 bereit:
