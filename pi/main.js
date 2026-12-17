@@ -76,6 +76,8 @@ function loadScripts(){
 
 // ---------- HTTP-Server ----------
 const PORT = parseInt(process.env.ZDMC_PORT||"80",10);
+// Standort fuer Sonnenzeit im Zeitplan (Sys.GetConfig.location): ZDMC_LAT / ZDMC_LON
+const LOCATION = { lat: parseFloat(process.env.ZDMC_LAT||"0"), lon: parseFloat(process.env.ZDMC_LON||"0") };
 function jsonHeaders(){ return [["Content-Type","application/json"],["Access-Control-Allow-Origin","*"]]; }
 
 // ---------- Virtuelle Script-API (für den Multi-Configurator) ----------
@@ -237,7 +239,7 @@ function handle(req, res){
 
   // RPC-/status-Pfade
   if(pathP==="/status"){ t.code=200; t.headers=jsonHeaders(); t.body=JSON.stringify({apower:0,a_act_power:0,total_act_power:0}); t.send(); return; }
-  if(rpcMethod==="Sys.GetConfig"){ t.code=200; t.headers=jsonHeaders(); t.body=JSON.stringify({location:{lat:<LAT>,lon:<LON>}}); t.send(); return; } // Standort <BEISPIELORT> (für Sonnenzeit im Zeitplan)
+  if(rpcMethod==="Sys.GetConfig"){ t.code=200; t.headers=jsonHeaders(); t.body=JSON.stringify({location:LOCATION}); t.send(); return; } // Standort aus ZDMC_LAT/ZDMC_LON (für Sonnenzeit im Zeitplan)
   if(rpcMethod==="Shelly.GetStatus"){ t.code=200; t.headers=jsonHeaders(); t.body=JSON.stringify({em:null,emdata:{total_act_power:0},switch:{apower:0},apower:0}); t.send(); return; }
   if(rpcMethod && rpcMethod.indexOf("Script.")===0){
     t.code=200; t.headers=jsonHeaders();

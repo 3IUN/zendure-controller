@@ -1,4 +1,4 @@
-# Zendure-Controller — ESP32 / Raspberry Pi
+# Zendure-Controller — ESP32 / Raspberry Pi / Windows / Termux
 
 > **Dieses Projekt basiert vollständig auf den Scripts von surfer1264:**
 > [https://github.com/surfer1264/Zendure-Stuff](https://github.com/surfer1264/Zendure-Stuff)
@@ -12,7 +12,7 @@ Zähler per HTTP-JSON — es muss keine Shelly sein), pollt die Speicher und
 verteilt Lade-/Entladeleistung (Setpoint, Hysterese, Dämpfung, Water-Fill)
 über die Geräte-API.
 
-**Zwei Varianten, gleiche Logik — man braucht EINE davon** (die andere nicht
+**Varianten, gleiche Logik — man braucht EINE davon** (die andere nicht
 installieren):
 
 | Variante | Ordner | Plattform |
@@ -20,8 +20,9 @@ installieren):
 | ESP32 (Arduino/C++) | [`esp32/`](esp32/README.md) | ESP32-S3, ESP32-C3 |
 | Raspberry Pi (Node.js) | [`pi/`](pi/ANLEITUNG.md) | Raspberry Pi, systemd |
 | Windows (Node.js) | [`windows/`](windows/README.md) | Windows, Node.js + PowerShell |
+| Termux (Node.js + Python-Suite) | [`termux/`](termux/README.md) | Android/Termux, ganz ohne Shelly |
 
-Beide Varianten stellen die **Surfer-Dashboard/Proxy-kompatiblen Endpunkte**
+Alle Varianten stellen die **Surfer-Dashboard/Proxy-kompatiblen Endpunkte**
 bereit:
 
 - `GET  /script/1/config_api`
@@ -56,8 +57,8 @@ aber **keine** Schreibbefehle an die Geräte — er loggt nur, was er tun würde
 
 - **ESP32 (Arduino):** im Sketch `static const bool FORCE_DRY_RUN = true;`
   auf `false` setzen, neu bauen + flashen (`ota_update.sh <IP>`).
-- **Pi (Node):** `dryRun: false` pro Gerät in `cfg/ctrl.js`; danach `./update.sh`
-  bzw. den Dienst neu starten.
+- **Pi / Windows / Termux (Node):** `dryRun: false` pro Gerät in `cfg/ctrl.js`;
+  danach `./update.sh` bzw. den Dienst/Prozess neu starten.
 
 **Wichtig:** Immer nur **eine** Regelung scharf haben. Läuft noch eine andere
 Regelung (z. B. Pi-Variante, HEMS, Shelly-Controller, …), diese vorher stoppen —
@@ -76,11 +77,11 @@ Alle Beispiel-Konfigurationen enthalten **Platzhalter** (`<SOLARFLOW-1-IP>`,
 - **ts_bridge** (ThingSpeak / ThingsBoard)
 - **Auswertung** (`analyse.py` / `bericht.py`) — braucht eine Logdatei; dafür den
   passenden Log-Grabber verwenden (Pi: `pi_log_grabber.py`, ESP32: `esp_log_grabber.py`)
-- **Multi-Configurator** — bei der **Pi-Variante** (die Script-API `Script.*` ist
-  in `main.js` als Emulation eingebaut: der Configurator liest/ändert die
-  CONFIG im Script)
-- **Surfers Auto-Update** (`auto_update.py --ctrl <ip> --zdw <ip>`) — bei der
-  **Pi-Variante** (nutzt denselben Configurator-Helfer + die Script-API-Emulation)
+- **Multi-Configurator** — bei den **Node-Varianten** (Pi/Windows/Termux; die
+  Script-API `Script.*` ist in `main.js` als Emulation eingebaut: der
+  Configurator liest/ändert die CONFIG im Script)
+- **Surfers Auto-Update** (`auto_update.py --ctrl <ip> --zdw <ip>`) — bei den
+  **Node-Varianten** (nutzt denselben Configurator-Helfer + die Script-API-Emulation)
 
 **Nicht kompatibel (Shelly-spezifisch):**
 
