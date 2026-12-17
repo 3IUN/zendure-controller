@@ -604,6 +604,11 @@ static String buildStatus() {
     h["gridOffModeHw"] = s.gridOffModeHw; h["heatState"] = s.heatState;
     h["packTempLow"] = 0; h["isError"] = s.isError; h["packs"].to<JsonArray>(); h["offGrid"] = s.offGrid;
   }
+  JsonObject mem = d["mem"].to<JsonObject>();
+  mem["freeHeap"] = ESP.getFreeHeap();
+  mem["minFreeHeap"] = ESP.getMinFreeHeap();
+  mem["maxAllocHeap"] = ESP.getMaxAllocHeap();
+  mem["heapSize"] = ESP.getHeapSize();
   String out; serializeJson(d, out); return out;
 }
 static String buildConfig() {
