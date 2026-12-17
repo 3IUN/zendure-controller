@@ -25,6 +25,22 @@ bereit:
 - `POST /script/1/kvs_set_api?data=<json>&by=dash`
 - `GET  /rpc/Sys.GetConfig`, `/rpc/Shelly.GetStatus`, `/status`
 
+
+## Netzsaldo / Smartmeter — nicht nur Shelly
+
+Der Netzsaldo kommt aus der konfigurierten Grid-Quelle:
+
+- **Shelly Pro 3EM** (Standard, `gridSource: "remote"`): `/rpc/EM.GetStatus`, Feld `total_act_power`
+- **Shelly-EM-Komponente** (`gridSource: "local"`) — nur Pi/Shelly
+- **Beliebiger Zähler per HTTP-JSON** (`gridSource: "http_json"`): `gridSourceUrl`,
+  `gridSourceField` (Feldname, auch verschachtelter Pfad), `gridSourceInvert`
+  → funktioniert mit jedem Gerät/Skript, das eine JSON-Antwort mit einer
+  Leistungszahl liefert (z. B. **D0-Leser**, **EcoTracker**, Tasmota, PowerFox,
+  eigenes Skript). Vorzeichen ggf. mit `gridSourceInvert` umdrehen.
+
+Beim ESP (Arduino): `GRID_JSON_URL` setzen (leer = Shelly-3EM-Modus),
+`GRID_JSON_FIELD`, `GRID_JSON_INVERT`.
+
 ## Sicherheit
 
 Beide Varianten starten im **dryRun** (bzw. `FORCE_DRY_RUN`): es wird nur

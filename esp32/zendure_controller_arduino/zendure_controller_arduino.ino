@@ -44,6 +44,15 @@ static const int NDEV = 3;
 static const char* GRID_IP = "<SMARTMETER-IP>";
 static const int  GRID_EM_ID = 0;
 
+// Alternativer Zähler (statt Shelly 3EM): beliebiger HTTP-JSON-Endpunkt
+// (D0-Leser, EcoTracker, Tasmota, eigenes Skript ...).
+// GRID_JSON_URL leer = Shelly-3EM-Modus (remote).
+// GRID_JSON_FIELD = Feldname in der JSON-Antwort; Punkt-Pfad erlaubt ("meter.power").
+// GRID_JSON_INVERT = Vorzeichen umdrehen.
+static const char* GRID_JSON_URL   = "";
+static const char* GRID_JSON_FIELD = "total_power";
+static const bool  GRID_JSON_INVERT = false;
+
 // Regelparameter (aus cfg/ctrl.js)
 static int   g_setpoint = 40;
 static int   g_hysteresis = 12;
@@ -172,7 +181,35 @@ static bool httpGetString(const char* url, String& out) {
   return true;
 }
 
+static bool jsonPath(JsonVariant v, const char* path, float& out) {
+  char buf[64];
+  strncpy(buf, path, sizeof(buf) - 1); buf[sizeof(buf) - 1] = 0;
+  char* tok = strtok(buf, ".");
+  JsonVariant cur = v;
+  while (tok) {
+    cur = cur[tok];
+    if (cur.isNull()) return false;
+    tok = strtok(NULL, ".");
+  }
+  out = cur.as<float>();
+  return true;
+}
+
 static void readGridPower() {
+  // (1) beliebiger HTTP-JSON-Zähler, wenn GRID_JSON_URL gesetzt ist
+  if (GRID_JSON_URL && GRID_JSON_URL[0]) {
+    String body;
+    if (!httpGetString(GRID_JSON_URL, body)) { g_gridOnline = false; return; }
+    JsonDocument d;
+    if (deserializeJson(d, body)) { g_gridOnline = false; return; }
+    float val = 0;
+    if (!jsonPath(d.as<JsonVariant>(), GRID_JSON_FIELD, val)) { g_gridOnline = false; return; }
+    if (GRID_JSON_INVERT) val = -val;
+    g_gridPower = (int)lroundf(val);
+    g_gridOnline = true;
+    return;
+  }
+  // (2) Shelly 3EM (remote)
   char url[80];
   snprintf(url, sizeof(url), "http://%s/rpc/EM.GetStatus?id=%d", GRID_IP, GRID_EM_ID);
   String body;

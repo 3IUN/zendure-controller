@@ -85,6 +85,16 @@ liegen als JSON-Blob im NVS (Preferences) und werden über
 `/script/1/kvs_set_api?data=<json>&by=dash` gesetzt.
 Sie überstehen einen Neustart.
 
+
+## Netzsaldo / Smartmeter — nicht nur Shelly
+
+- **Shelly Pro 3EM** (Standard): `GRID_IP` setzen (Modus `remote`, `/rpc/EM.GetStatus`).
+- **Beliebiger Zähler per HTTP-JSON** (D0-Leser, EcoTracker, Tasmota, PowerFox,
+  eigenes Skript …): `GRID_JSON_URL` setzen (z. B. `http://192.168.1.50/api`),
+  `GRID_JSON_FIELD` = Feldname in der JSON-Antwort (Punkt-Pfad erlaubt,
+  z. B. `"meter.power"`), `GRID_JSON_INVERT` = Vorzeichen umdrehen.
+  Ist `GRID_JSON_URL` gefüllt, wird der 3EM-Modus nicht benutzt.
+
 ## Kompatibilität mit den Surfer-Tools
 
 Die Endpunkte sind kompatibel mit Surfers Werkzeugen — Das **Dashboard**
