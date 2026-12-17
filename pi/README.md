@@ -1,5 +1,8 @@
 # Zendure-Controller — Raspberry Pi (Node.js)
 
+> Basiert auf den Scripts von surfer1264:
+> [https://github.com/surfer1264/Zendure-Stuff](https://github.com/surfer1264/Zendure-Stuff) (MIT)
+
 Pi-Variante: ein Node-Dienst (`zendure-controller-pi.service`) ersetzt die
 beiden Shellys (Controller + Watchdog). Enthält den Surfer-Controller
 (`src/controller.js`) und den Watchdog/HTTP-Teil (`src/zendash_watch_mini.js`)

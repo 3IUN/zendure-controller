@@ -1,5 +1,8 @@
 # Zendure-Controller — ESP32 (Arduino)
 
+> Basiert auf den Scripts von surfer1264:
+> [https://github.com/surfer1264/Zendure-Stuff](https://github.com/surfer1264/Zendure-Stuff) (MIT)
+
 C++-Port der Zendure-Regelung (Multi-Device) für **ESP32-S3** (getestet)
 bzw. **ESP32-C3** (kompiliert, 93 % Flash). Ersetzt den Shelly-Controller
 und ist kompatibel mit dem Surfer-Dashboard/Proxy.

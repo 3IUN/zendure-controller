@@ -1,5 +1,11 @@
 # Zendure-Controller — ESP32 / Raspberry Pi
 
+> **Dieses Projekt basiert vollständig auf den Scripts von surfer1264:**
+> [https://github.com/surfer1264/Zendure-Stuff](https://github.com/surfer1264/Zendure-Stuff)
+> (MIT-Lizenz) — die Regel-/Watchdog-Logik (`controller.js`,
+> `zendash_watch_mini.js`) stammt von dort. Hier sind nur die
+> Plattform-Anbindungen (ESP32/Arduino bzw. Pi/Node) und die Anleitungen dazu.
+
 Regelung für Zendure-SolarFlow-Speicher (Multi-Device): liest den Netzsaldo
 (Shelly Pro 3EM), pollt die Speicher und verteilt Lade-/Entladeleistung
 (Setpoint, Hysterese, Dämpfung, Water-Fill) über die Geräte-API.
