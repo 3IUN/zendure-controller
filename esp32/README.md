@@ -17,6 +17,14 @@ und ist kompatibel mit dem Surfer-Dashboard/Proxy.
 - **Dry-Run**: schreibt nie ans Gerät (nur `[DRYRUN]`-Log)
 - WebServer auf Port 80 mit den Endpunkten des Surfer-Dashboards
 
+## Getestete Boards
+
+- **ESP32-S3** (4 MB Flash): Standard-Schema, ~90 % Flash
+- **ESP32-C3**: läuft ebenfalls. Mit dem Default-Partitionsschema ist der Sketch
+  bei ~98 % Flash — deshalb `PartitionScheme=min_spiffs` verwenden
+  (1.9 MB APP mit OTA → ~65 %):
+  `--fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs"`
+
 ## Voraussetzungen
 
 - ESP32-S3-Board (4 MB Flash; PSRAM nicht nötig)
