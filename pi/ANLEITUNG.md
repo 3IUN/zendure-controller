@@ -16,10 +16,14 @@ hat das Setup lauffähig.
 |---|---|---|
 | **Pi (lokal)** | `127.0.0.1` / `localhost` | der Pi selbst — alle Dienste laufen hier |
 | **Pi (LAN)** | `<PI-IP>` | der Pi, von außen im Netz |
-| **Smartmeter-IP** | `<SMARTMETER-IP>` | Shelly Pro 3EM — misst Netzbezug/-einspeisung (**bleibt**) |
-| **SolarFlow Schuppen** | `<SOLARFLOW-1-IP>` | Zendure-SF2400 — Regelziel |
-| **SolarFlow Carport** | `<SOLARFLOW-2-IP>` | Zendure-SF2400 (Speicher 2) — Regelziel |
-| **SolarFlow 800 Pro2** | `<SOLARFLOW-3-IP>` | Zendure-SF800 Pro2 — Regelziel |
+| **Smartmeter-IP** | `<SMARTMETER-IP>` | Netzmessgerät (z. B. Shelly Pro 3EM, **oder** beliebiger Zähler per HTTP-JSON) — misst Netzbezug/-einspeisung (**bleibt**) |
+| **SolarFlow 1** | `<SOLARFLOW-1-IP>` | erster Speicher — Regelziel |
+| **SolarFlow 2** | `<SOLARFLOW-2-IP>` | zweiter Speicher — Regelziel |
+| **SolarFlow 3** | `<SOLARFLOW-3-IP>` | dritter Speicher — Regelziel |
+
+> Die Tabelle zeigt **drei Speicher als Beispiel** — es gehen **beliebig viele** (1 bis n):
+> die `devices`-Liste in `cfg/ctrl.js`/`cfg/zdw.js` einfach erweitern/kürzen.
+> Auch das Netzmessgerät muss keine Shelly sein (siehe `gridSource`).
 
 **Merkregel:** Nur was **den Pi selbst anspricht**, steht auf `localhost`/
 `127.0.0.1`. Die Zendure-Geräte (Smartmeter + Speicher) behalten ihre echten
@@ -32,7 +36,7 @@ LAN-IPs.
 | Controller (Regelung) | Script auf Shelly `.210` | **Pi-Dienst** (`zendure-controller-pi`) |
 | Watchdog (API/Status) | Script auf Shelly `.211` | **Pi-Dienst** (gleicher Prozess) |
 | Dashboard/Proxy | Zendure-Proxy (Pi) | bleibt (zeigt auf `127.0.0.1`) |
-| Smartmeter (Netzmessung) | Shelly Pro 3EM | **bleibt** (Pi liest remote) |
+| Smartmeter (Netzmessung) | Shelly Pro 3EM (o. a. Zähler) | **bleibt** (Pi liest remote) |
 | SolarFlow-Speicher | eigene Geräte | **bleiben** (Regelziele) |
 
 > **Falls du andere echte IPs hast**, ersetze die Platzhalter
@@ -986,7 +990,7 @@ KVS <Key>: Wert uebernommen …
 2. **`systemctl restart` ohne sudo** → polkit-Timeout, nichts passiert. Nutz
    den Kill-Weg oder sudo.
 3. **Suite-Update setzt KVS-Overrides zurück** → z. B. `zdmc_dev1_dischargeAllowed`
-   1→0, dann darf der Carport nicht mehr entladen. Nach jedem Update die
+   1→0, dann darf das Gerät nicht mehr entladen. Nach jedem Update die
    Regelwerte in der KVS prüfen (Dashboard KVS-Reiter).
 4. **`kvsHost` falsch** (noch IP statt `local`) → Controller + Watchdog
    schreiben in getrennte KVSe; Änderungen greifen nicht. Auf `local` stellen.
@@ -1064,7 +1068,7 @@ KVS <Key>: Wert uebernommen …
 | Ziel | Adresse | Rolle |
 |---|---|---|
 | Pi-Dienst (Controller+Watchdog) | `127.0.0.1:80` | Ersatz der 2 Script-Shellys |
-| Smartmeter (Shelly Pro 3EM) | `<SMARTMETER-IP>` | Netzmessung (bleibt Hardware) |
+| Smartmeter (z. B. Shelly Pro 3EM) | `<SMARTMETER-IP>` | Netzmessung (bleibt Hardware) |
 | SolarFlow-Speicher 1..n | `<SOLARFLOW-x-IP>` | Regelziele (bleiben) |
 | Proxy/Dashboard (Pi) | `127.0.0.1:8000` (LAN `<PI-LAN-IP>:8000`) | Dashboard |
 | Konfigurator (manuell `config`) | `127.0.0.1:8787` (LAN `<PI-LAN-IP>:8787`) | Einstellungen |

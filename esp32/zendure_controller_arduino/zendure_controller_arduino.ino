@@ -35,12 +35,14 @@ struct DevCfg {
   int minSoc, maxSoc, maxOutput, maxInputPower, inputLimit;
   bool dischargeAllowed, reverse;
 };
-static DevCfg g_dev[3] = {
+// Beliebig viele Geräte: Einträge hier hinzufügen/entfernen (Reihenfolge = Index in
+// KVS/Schild „zdmc_dev<i>_…“). NDEV ergibt sich aus der Array-Länge.
+static DevCfg g_dev[] = {
   {"<SOLARFLOW-1-IP>", "SF2400 (Speicher 1)", 45, 100, 2400, 2400, 0, true, true},
   {"<SOLARFLOW-2-IP>", "SF2400 (Speicher 2)", 45, 100, 2400, 2400, 0, true, true},
   {"<SOLARFLOW-3-IP>", "SF800 Pro2",        45, 100,  800, 1000, 0, true, true},
 };
-static const int NDEV = 3;
+static const int NDEV = sizeof(g_dev) / sizeof(g_dev[0]);
 static const char* GRID_IP = "<SMARTMETER-IP>";
 static const int  GRID_EM_ID = 0;
 

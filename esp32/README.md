@@ -3,13 +3,13 @@
 > Basiert auf den Scripts von surfer1264:
 > [https://github.com/surfer1264/Zendure-Stuff](https://github.com/surfer1264/Zendure-Stuff) (MIT)
 
-C++-Port der Zendure-Regelung (Multi-Device) für **ESP32-S3** (getestet)
-bzw. **ESP32-C3** (kompiliert, 93 % Flash). Ersetzt den Shelly-Controller
+C++-Port der Zendure-Regelung (Multi-Device, **beliebig viele Geräte**) für
+**ESP32-S3** und **ESP32-C3** (beide getestet). Ersetzt den Shelly-Controller
 und ist kompatibel mit dem Surfer-Dashboard/Proxy.
 
 ## Was er macht
 
-- pollt den Netzsaldo vom Shelly Pro 3EM (`/rpc/EM.GetStatus`)
+- pollt den Netzsaldo von einem Netzmessgerät (Shelly 3EM **oder** beliebiger HTTP-JSON-Zähler)
 - pollt alle SolarFlow-Geräte (`/properties/report`)
 - rechnet die Regelung (Setpoint, Hysterese, Dämpfung/Jump, Single/Spread,
   Sticky-Device, Water-Fill, Bypass-Korrektur, Richtungs-Cooldown,
@@ -27,9 +27,12 @@ und ist kompatibel mit dem Surfer-Dashboard/Proxy.
 
 ## Voraussetzungen
 
-- ESP32-S3-Board (4 MB Flash; PSRAM nicht nötig)
+- ESP32-S3- oder ESP32-C3-Board (4 MB Flash; PSRAM nicht nötig)
+- Ein Netzmessgerät: **Shelly 3EM oder** beliebiger Zähler mit HTTP-JSON-Antwort (s. u.)
 - arduino-cli + ESP32-Core ≥ 3.x/4.x + Bibliothek **ArduinoJson**
 - USB-Verbindung zum Flashen (danach OTA möglich)
+- Optional für den Logger (`esp_log_grabber.py`): ein Linux-Rechner im Netz
+  (z. B. ein Pi) — **der ESP selbst braucht keinen Pi**
 
 ```bash
 arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
@@ -45,8 +48,8 @@ Im Sketch `zendure_controller_arduino/zendure_controller_arduino.ino`:
 | Feld | Beschreibung |
 |---|---|
 | `WIFI_SSID` / `WIFI_PASS` | eigenes WLAN |
-| `g_dev[].ip` | IPs der SolarFlow-Speicher (3 Stück) |
-| `GRID_IP` | IP Smartmeter (Shelly Pro 3EM) |
+| `g_dev[].ip` | IPs der SolarFlow-Speicher — **beliebig viele** Einträge (Array `g_dev[]`; `NDEV` wird automatisch berechnet) |
+| `GRID_IP` / `GRID_EM_ID` | Netzmessgerät (Shelly-3EM-Modus); alternativ `GRID_JSON_*` (s. u.) |
 | `g_dev[].label` | frei wählbare Namen für Log/Status |
 | `ArduinoOTA.setPassword(...)` | OTA-Passwort (ändern!) |
 
@@ -62,7 +65,7 @@ arduino-cli upload  --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc" -p /dev/ttyACM0 z
 
 - `CDCOnBoot=cdc` → Serial/Log über USB-CDC.
 - Port: `/dev/ttyACM0` bei nativem USB des S3, sonst `/dev/ttyUSB0` (UART-Bridge).
-- Für den C3: `--fqbn esp32:esp32:esp32c3:CDCOnBoot=cdc`.
+- Für den C3: `--fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,PartitionScheme=min_spiffs"` (siehe „Getestete Boards“).
 
 ## Prüfen
 
@@ -96,7 +99,8 @@ Sie überstehen einen Neustart.
 
 ## Netzsaldo / Smartmeter — nicht nur Shelly
 
-- **Shelly Pro 3EM** (Standard): `GRID_IP` setzen (Modus `remote`, `/rpc/EM.GetStatus`).
+- **Shelly 3EM**: `GRID_IP` setzen (Modus `remote`, `/rpc/EM.GetStatus`).
+  Es muss keine Shelly sein — siehe nächster Punkt.
 - **Beliebiger Zähler per HTTP-JSON** (D0-Leser, EcoTracker, Tasmota, PowerFox,
   eigenes Skript …): `GRID_JSON_URL` setzen (z. B. `http://192.168.1.50/api`),
   `GRID_JSON_FIELD` = Feldname in der JSON-Antwort (Punkt-Pfad erlaubt,
@@ -105,18 +109,27 @@ Sie überstehen einen Neustart.
 
 ## Kompatibilität mit den Surfer-Tools
 
-Die Endpunkte sind kompatibel mit Surfers Werkzeugen — Das **Dashboard**
-(zendure_proxy), der **Zeitplan**, die **Logger** (Log-Grabber, Script-Poller,
-`stat/auswertung`) und **ts_bridge** funktionieren damit wie mit dem Shelly/Pi.
-Im Proxy (`zendure_proxy_config.json`) dazu `shelly_ip` auf die ESP-IP setzen
-(`shelly_script_id`: beliebig, z. B. 1).
+**Funktioniert mit den ESP-Endpunkten:**
+
+- **Dashboard** (zendure_proxy + Dashboard) — `shelly_ip` im Proxy auf die ESP-IP setzen
+  (`shelly_script_id`: beliebig, z. B. 1)
+- **Zeitplan** (`zeitplan.py`)
+- **ts_bridge** (ThingSpeak / ThingsBoard)
+- **Auswertung** (`analyse.py` / `bericht.py`) — über `esp_log_grabber.py` (s. u.)
+
+**Nicht kompatibel (Shelly-spezifisch):**
+
+- **`shelly_log_grabber.py`** von Surfer — verbindet sich per WebSocket auf eine
+  Shelly (`/debug/log`); für den ESP nicht nutzbar → `esp_log_grabber.py`
+- **Script-Poller** (`Script.GetStatus`) — nur für Shelly-Geräte
+- **Multi-Configurator** — braucht Shelly-Script-RPC (`Script.*`); der ESP hat kein JS-Script
+- **Surfers Auto-Updater** (JS von GitHub) — passt nicht → `ota_update.sh`
 
 ## Logger (Auswertung / Bericht)
 
 Der ESP liefert nur einen **60-Zeilen-Ringpuffer** unter `/log` (im RAM, nach
 Reboot weg). Für Auswertung/Bericht (`analyse.py`, `bericht.py`) braucht es eine
-Tagesdatei `stat/shelly_debug_YYMMDD.log` im gleichen Format wie bei der
-Pi-Variante.
+Tagesdatei `stat/shelly_debug_YYMMDD.log` im Format, das `analyse.py` erwartet.
 
 Dafür gibt es `esp_log_grabber.py` (läuft auf dem Pi): es pollt
 `http://<ESP-IP>/log?since=<seq>` und schreibt neue Zeilen mit Zeitstempel +
@@ -139,9 +152,9 @@ sudo systemctl enable --now zendure-esp-log-grabber
 journalctl -u zendure-esp-log-grabber -f
 ```
 
-**Wichtig:** Nicht gleichzeitig mit `pi_log_grabber.py` (Pi-Variante) in
-dieselbe Logdatei schreiben — sonst mischen sich Pi- und ESP-Zeilen in der
-Auswertung. Also den Pi-Logger stoppen, wenn der ESP der aktive Regler ist.
+**Wichtig:** Nicht gleichzeitig einen anderen Logger in dieselbe Logdatei
+schreiben lassen — sonst mischen sich Zeilen verschiedener Quellen in der
+Auswertung.
 
 ## Bekannte Grenzen
 
@@ -150,7 +163,6 @@ Auswertung. Also den Pi-Logger stoppen, wenn der ESP der aktive Regler ist.
   oder direkt im Sketch.
 - Surfers **Auto-Updater** (JS von GitHub) greift nicht → `ota_update.sh`
   ist der eigene Updater.
-- `gridSource` ist auf `remote` (3EM) festgelegt.
 
 ## Lizenz
 

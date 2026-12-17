@@ -6,15 +6,18 @@
 > `zendash_watch_mini.js`) stammt von dort. Hier sind nur die
 > Plattform-Anbindungen (ESP32/Arduino bzw. Pi/Node) und die Anleitungen dazu.
 
-Regelung für Zendure-SolarFlow-Speicher (Multi-Device): liest den Netzsaldo
-(Shelly Pro 3EM), pollt die Speicher und verteilt Lade-/Entladeleistung
-(Setpoint, Hysterese, Dämpfung, Water-Fill) über die Geräte-API.
+Regelung für Zendure-SolarFlow-Speicher (Multi-Device, **beliebig viele Geräte**):
+liest den Netzsaldo von einem Netzmessgerät (z. B. Shelly 3EM **oder** beliebiger
+Zähler per HTTP-JSON — es muss keine Shelly sein), pollt die Speicher und
+verteilt Lade-/Entladeleistung (Setpoint, Hysterese, Dämpfung, Water-Fill)
+über die Geräte-API.
 
-Zwei Varianten, gleiche Logik:
+**Zwei Varianten, gleiche Logik — man braucht EINE davon** (die andere nicht
+installieren):
 
 | Variante | Ordner | Plattform |
 |---|---|---|
-| ESP32 (Arduino/C++) | [`esp32/`](esp32/README.md) | ESP32-S3 (auch C3 möglich) |
+| ESP32 (Arduino/C++) | [`esp32/`](esp32/README.md) | ESP32-S3, ESP32-C3 |
 | Raspberry Pi (Node.js) | [`pi/`](pi/ANLEITUNG.md) | Raspberry Pi, systemd |
 
 Beide Varianten stellen die **Surfer-Dashboard/Proxy-kompatiblen Endpunkte**
@@ -30,7 +33,7 @@ bereit:
 
 Der Netzsaldo kommt aus der konfigurierten Grid-Quelle:
 
-- **Shelly Pro 3EM** (Standard, `gridSource: "remote"`): `/rpc/EM.GetStatus`, Feld `total_act_power`
+- **Shelly Pro 3EM** (`gridSource: "remote"`): `/rpc/EM.GetStatus`, Feld `total_act_power`
 - **Shelly-EM-Komponente** (`gridSource: "local"`) — nur Pi/Shelly
 - **Beliebiger Zähler per HTTP-JSON** (`gridSource: "http_json"`): `gridSourceUrl`,
   `gridSourceField` (Feldname, auch verschachtelter Pfad), `gridSourceInvert`
@@ -43,29 +46,31 @@ Beim ESP (Arduino): `GRID_JSON_URL` setzen (leer = Shelly-3EM-Modus),
 
 ## Sicherheit
 
-Beide Varianten starten im **dryRun** (bzw. `FORCE_DRY_RUN`): es wird nur
-gerechnet/geloggt, nie an die Geräte geschrieben. Erst nach erfolgreicher
-Validierung wird der Schreibmodus aktiviert.
+Beide Varianten starten im **dryRun** (Pi: `dryRun`, ESP: `FORCE_DRY_RUN`):
+es wird nur gerechnet/geloggt, nie an die Geräte geschrieben. Erst nach
+erfolgreicher Validierung wird der Schreibmodus aktiviert.
 
 Alle Beispiel-Konfigurationen enthalten **Platzhalter** (`<SOLARFLOW-1-IP>`,
 `<SMARTMETER-IP>`, `<PHONE>`, …) — vor dem Start die eigenen Werte eintragen.
 
 ## Kompatibilität mit den Surfer-Tools
 
-Die von beiden Varianten bereitgestellten Endpunkte sind **kompatibel mit
-Surfers Werkzeugen** — Dashboard, Zeitplan und Logger funktionieren damit
-weiter:
+**Funktioniert mit den Endpunkten beider Varianten:**
 
-- **Dashboard** (zendure_proxy + zendure-dashboard) — liest `config_api`/`status_api`,
-  schreibt `kvs_set_api` (im Proxy `shelly_ip` auf den Pi bzw. ESP zeigen)
-- **Zeitplan** (`zeitplan.py`) — nutzt `kvs_set_api`/`config_api`
-- **Logger / Auswertung** (Log-Grabber, Script-Poller, `stat/auswertung`)
-- **ts_bridge** (ThingSpeak/ThingsBoard)
+- **Dashboard** (zendure_proxy + Dashboard) — liest `config_api`/`status_api`, schreibt `kvs_set_api`
+- **Zeitplan** (`zeitplan.py`)
+- **ts_bridge** (ThingSpeak / ThingsBoard)
+- **Auswertung** (`analyse.py` / `bericht.py`) — braucht eine Logdatei; dafür den
+  passenden Log-Grabber verwenden (Pi: `pi_log_grabber.py`, ESP32: `esp_log_grabber.py`)
 
-**Hinweis:** Der **Multi-Configurator** braucht die Shelly-Script-RPC
-(`Script.*`) — das geht nur mit der **Pi-Variante** (bzw. dem ursprünglichen
-Shelly). Die Arduino-Variante hat kein JS-Script; dort laufen Konfig-Änderungen
-über `kvs_set_api` (Dashboard) oder direkt im Sketch.
+**Nicht kompatibel (Shelly-spezifisch):**
+
+- **`shelly_log_grabber.py`** von Surfer — verbindet sich per WebSocket auf eine
+  Shelly (`/debug/log`); mit Pi/ESP nicht nutzbar → die o. g. Grabber nutzen
+- **Script-Poller** (`Script.GetStatus`) — nur für Shelly-Geräte
+- **Multi-Configurator** — braucht die Shelly-Script-RPC (`Script.*`); beim
+  ESP nicht vorhanden, bei der Pi-Variante nur als Shim
+- **Surfers Auto-Updater** (JS von GitHub) — beim ESP nicht nutzbar → `ota_update.sh`
 
 ## Lizenz
 

@@ -35,3 +35,7 @@ cp cfg/zdw.example.js  cfg/zdw.js
 ```
 
 Zusätzlich wird eine `kvs.json` generiert (nicht ins Repo).
+
+Die Beispiel-Config zeigt **3 Speicher** — die `devices`-Liste kann beliebig viele
+(1 bis n) Einträge haben. Das Netzmessgerät ist ebenfalls frei wählbar
+(`gridSource`: Shelly 3EM remote / lokal / beliebiger HTTP-JSON-Zähler).
