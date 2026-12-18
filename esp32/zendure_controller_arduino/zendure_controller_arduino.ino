@@ -1293,6 +1293,11 @@ void setup() {
   ArduinoOTA.onError([](ota_error_t e) { logLine(String("OTA-Fehler: ") + (int)e); });
   ArduinoOTA.begin();
   Serial.print("OTA bereit, Hostname: zendure-controller, IP: "); Serial.println(WiFi.localIP());
+
+  if (NOTIFY_ENABLED) {
+    notifyMsg(String("\u2705 zenDash/Watchdog (ESP32) gestartet (") + NDEV + " Geraete, DRY-RUN "
+              + (FORCE_DRY_RUN ? "AN" : "AUS") + ")");
+  }
 }
 
 void loop() {
