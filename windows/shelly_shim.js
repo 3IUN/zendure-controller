@@ -67,6 +67,87 @@ function httpPerform(method, url, headers, body, timeout, cb){
   setTimeout(()=>fail(-104,"http timeout"), (timeout||4)*1000);
 }
 
+// ---------------- Schedule (Astro-Digests des Watchdogs) ----------------
+// Shelly-Schedules gibt es in Node nicht. Wir merken uns timespec + Script.Eval-Code
+// und pruefen alle 20 s, ob Sonnenauf-/-untergang (+ Offset) erreicht ist; der Code
+// laeuft dann im Script-Scope (__scriptEval aus runScript).
+const SCHEDULES = [];
+let SCHED_SEQ = 0;
+
+function sunTimesLocal(date){
+  const start = Date.UTC(date.getFullYear(), 0, 0);
+  const n = Math.floor((Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) - start) / 86400000);
+  const lat = parseFloat(process.env.ZDMC_LAT || "0") * Math.PI / 180;
+  const lon = parseFloat(process.env.ZDMC_LON || "0");
+  const gamma = 2 * Math.PI / 365 * (n - 1);
+  const eqtime = 229.18 * (0.000075 + 0.001868 * Math.cos(gamma) - 0.032077 * Math.sin(gamma)
+                 - 0.014615 * Math.cos(2 * gamma) - 0.040849 * Math.sin(2 * gamma));
+  const decl = 0.006918 - 0.399912 * Math.cos(gamma) + 0.070257 * Math.sin(gamma)
+             - 0.006758 * Math.cos(2 * gamma) + 0.000907 * Math.sin(2 * gamma)
+             - 0.002697 * Math.cos(3 * gamma) + 0.00148 * Math.sin(3 * gamma);
+  let x = Math.cos(90.833 * Math.PI / 180) / (Math.cos(lat) * Math.cos(decl)) - Math.tan(lat) * Math.tan(decl);
+  if (x < -1) x = -1;
+  if (x > 1) x = 1;
+  const ha = Math.acos(x) * 180 / Math.PI;
+  const riseUTC = 720 - 4 * (lon + ha) - eqtime;
+  const setUTC = 720 - 4 * (lon - ha) - eqtime;
+  const offMin = -date.getTimezoneOffset();
+  return { rise: riseUTC + offMin, set: setUTC + offMin };
+}
+
+function schedTargetMin(timespec, date){
+  const m = /^@(sunrise|sunset)([+-])(\d+)h(\d+)m/.exec(timespec || "");
+  if (!m) return null;
+  const st = sunTimesLocal(date);
+  let base = (m[1] === "sunrise") ? st.rise : st.set;
+  const off = (parseInt(m[3], 10) * 60 + parseInt(m[4], 10)) * (m[2] === "-" ? -1 : 1);
+  let t = base + off;
+  t = ((t % 1440) + 1440) % 1440;
+  return t;
+}
+
+function schedDayOf(date){
+  return Math.floor((Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) - Date.UTC(date.getFullYear(), 0, 0)) / 86400000);
+}
+
+function schedCreate(params){
+  const now = new Date();
+  const spec = params.timespec || "";
+  const tgt = schedTargetMin(spec, now);
+  const mins = now.getHours() * 60 + now.getMinutes();
+  // heute schon vorbei -> erst morgen (wie ein Shelly-Schedule, das beim Anlegen nicht sofort feuert)
+  const lastDay = (tgt !== null && mins >= tgt) ? schedDayOf(now) : -1;
+  const id = ++SCHED_SEQ;
+  SCHEDULES.push({ id: id, enabled: params.enable !== false, timespec: spec, calls: params.calls || [], lastDay: lastDay });
+  return id;
+}
+function schedDelete(id){
+  for (let i = SCHEDULES.length - 1; i >= 0; i--) if (SCHEDULES[i].id === id) SCHEDULES.splice(i, 1);
+}
+function schedTick(){
+  const now = new Date();
+  const mins = now.getHours() * 60 + now.getMinutes();
+  const day = schedDayOf(now);
+  for (const sc of SCHEDULES){
+    if (!sc.enabled) continue;
+    const tgt = schedTargetMin(sc.timespec, now);
+    if (tgt === null) continue;
+    if (sc.lastDay !== day && mins >= tgt){
+      sc.lastDay = day;
+      for (const c of sc.calls){
+        try {
+          if (c && c.method === "Script.Eval" && c.params && typeof c.params.code === "string"){
+            if (typeof globalThis.__scriptEval === "function") globalThis.__scriptEval(c.params.code);
+            else console.log("[schedule] __scriptEval fehlt (Script nicht geladen?)");
+          }
+        } catch(e){ console.log("[schedule] eval Fehler: "+e); }
+      }
+    }
+  }
+}
+const __schedTimer = setInterval(schedTick, 20000);
+if (__schedTimer.unref) __schedTimer.unref();
+
 const Shelly = {
   call(method, params, cb){
     params = params || {};
@@ -83,9 +164,9 @@ const Shelly = {
       cb({items:items},0,"");
     } else if (method==="KVS.Set"){
       KVS[params.key]=params.value; kvsSave(); cb({},0,"");
-    } else if (method==="Schedule.Create"){ cb({id:(params&&params.id)||0},0,""); }
-    else if (method==="Schedule.Delete"){ cb({},0,""); }
-    else if (method==="Schedule.List"){ cb({jobs:[]},0,""); }
+    } else if (method==="Schedule.Create"){ cb({id: schedCreate(params)},0,""); }
+    else if (method==="Schedule.Delete"){ schedDelete(params && params.id); cb({},0,""); }
+    else if (method==="Schedule.List"){ cb({jobs: SCHEDULES.map(function(x){ return {id:x.id, timespec:x.timespec, enable:x.enabled, calls:x.calls}; })},0,""); }
     else cb(null,-1,"unsupported:"+method);
   },
   getComponentStatus(name){
@@ -114,7 +195,8 @@ const HTTPServer = { _eps:{}, registerEndpoint(name,h){ HTTPServer._eps[name]=h;
 global.print = function(...a){ console.log(a.join(" ")); };
 global.console = console;
 
-module.exports = { Timer, Script, Shelly, HTTPServer, KVS, kvsSave, httpPerform };
+module.exports = { Timer, Script, Shelly, HTTPServer, KVS, kvsSave, httpPerform,
+                   _sched: { tick: schedTick, list: SCHEDULES }, _sun: sunTimesLocal };
 
 // ---------------- CONFIG lädt (verbatim aus cfg-Datei) ----------------
 function loadConfigFile(name){
@@ -125,7 +207,8 @@ function loadConfigFile(name){
 
 function runScript(code){
   // Im Kontext von Shelly/Timer/HTTPServer ausführen (unverändertes Surfers-Script)
-  const fn = new Function("Shelly","Timer","Script","HTTPServer","print", code + "\n;");
+  const epilog = "\n;try{ globalThis.__scriptEval = function(src){ return eval(src); }; }catch(e){}\n";
+  const fn = new Function("Shelly","Timer","Script","HTTPServer","print", code + epilog);
   fn(Shelly, Timer, Script, HTTPServer, global.print);
 }
 
