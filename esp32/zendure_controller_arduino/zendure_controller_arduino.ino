@@ -13,6 +13,10 @@
 //    (single/spread, sticky device, water-fill), Bypass-Korrektur,
 //    Richtungs-Cooldown, Standby-smartMode, Idle-Skip — 1:1 aus controller.js
 //  - DRY-RUN: applyOutputs druckt nur "[DRYRUN] würde schreiben: ..." (kein POST)
+//  - Watchdog (Port von zendash_watch_mini.js): Offline-Alarm, Akku voll,
+//    Temperatur, Heizung an, Zellspannung (minVol) + Entladesperre,
+//    lastFull / "seit N Tagen nicht voll", Morgen-/Abend-Digest (NTP)
+//  - Benachrichtigungen: WhatsApp/Signal (CallMeBot) oder Webhook
 //
 // Alle Zeitangaben in ms; Config-Werte aus cfg/ctrl.js des Pi übernommen.
 
@@ -22,6 +26,7 @@
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <ArduinoOTA.h>
+#include <WiFiClientSecure.h>
 #include <math.h>
 
 // ---------------------------------------------------------------- WiFi
@@ -186,6 +191,346 @@ static void applyKvsOverrides() {
   }
 }
 
+// ---------------------------------------------------------------- Watchdog + Benachrichtigungen
+// Port von zendash_watch_mini.js: Offline-Alarm, Akku voll/entladen, Temperatur,
+// Heizung an, Zellspannung (minVol) + Entladesperre, lastFull / "seit N Tagen
+// nicht voll", Morgen-/Abend-Digest (NTP, Sonnenauf-/untergang).
+
+struct WdCfg {
+  bool  enabled = true;
+  int   vollSchwelle = 99;      // ab hier "Akku voll"-Meldung
+  int   entladeReset = 90;      // darunter Meldung wieder scharf
+  float minVoltWarn = 2.9f;     // Zellspannung (V) -> Warnung + Entladesperre
+  float minVoltReset = 3.1f;
+  float tempWarn = 45.0f;       // hyperTmp (C)
+  float tempReset = 30.0f;
+  int   offlineAlarmMin = 10;
+  int   sunriseOffsetMin = 0;
+  int   sunsetOffsetMin = 0;
+  int   notFullDays = 20;
+};
+static WdCfg g_wd;
+
+// Benachrichtigungen (wie CONFIG.notify im Watchdog-Script)
+static const bool  NOTIFY_ENABLED = false;            // true = Meldungen senden
+static const char* NOTIFY_TYP = "WHATSAPP";           // WHATSAPP | SIGNAL | WEBHOOK
+static const char* NOTIFY_PHONE = "<PHONE>";          // CallMeBot (WHATSAPP/SIGNAL)
+static const char* NOTIFY_APIKEY = "<APIKEY>";
+static const char* NOTIFY_WEBHOOK_URL = "http://<IP-ADRESSE>:8123/api/webhook/<deine-webhook-id>";
+static const int   NOTIFY_MAX_LEN = 900;
+
+struct WdState {
+  bool offlineMsg = false, vollMsg = false, tempMsg = false, heatMsg = false, notFullMsg = false;
+  unsigned long failSince = 0, heatOffSince = 0;
+  char failReason[24] = "";
+  long lastFull = 0;                    // Datum YYYYMMDD der letzten Vollladung
+  int  packMinVol[4] = {0, 0, 0, 0};    // Rohwert (100 = 1.00 V), 0 = unbekannt
+  int  packTempLow = 0;                 // C, 0 = unbekannt
+  bool lowVoltSent[4] = {false, false, false, false};
+  int  lowVoltCount = 0;
+};
+static WdState g_wdS[NDEV];
+
+static long dateNumToDays(long d) {
+  struct tm t = {};
+  t.tm_year = (int)(d / 10000) - 1900;
+  t.tm_mon = (int)((d / 100) % 100) - 1;
+  t.tm_mday = (int)(d % 100);
+  t.tm_hour = 12;
+  t.tm_isdst = -1;
+  time_t tt = mktime(&t);
+  return (long)(tt / 86400);
+}
+static long todayNum() {
+  struct tm t;
+  if (!getLocalTime(&t, 0)) return 0;
+  if (t.tm_year + 1900 < 2024) return 0;
+  return (long)(t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday;
+}
+static String urlEncodeSimple(const String& s) {
+  String o;
+  for (unsigned int i = 0; i < s.length(); i++) {
+    char c = s[i];
+    switch (c) {
+      case ' ': o += "%20"; break;
+      case '\n': o += "%0A"; break;
+      case '%': o += "%25"; break;
+      case '&': o += "%26"; break;
+      case '+': o += "%2B"; break;
+      case '#': o += "%23"; break;
+      case ':': o += "%3A"; break;
+      case ',': o += "%2C"; break;
+      case '!': o += "%21"; break;
+      case '(': o += "%28"; break;
+      case ')': o += "%29"; break;
+      default:
+        if ((unsigned char)c >= 128) o += "?";
+        else o += c;
+    }
+  }
+  return o;
+}
+static String jsonEscape(const String& s) {
+  String o;
+  for (unsigned int i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == '"') o += "\\\"";
+    else if (c == '\\') o += "\\\\";
+    else if (c == '\n') o += "\\n";
+    else if (c == '\r') o += "";
+    else o += c;
+  }
+  return o;
+}
+static void notifyMsg(const String& msg) {
+  logLine(String("[Meldung] ") + msg);
+  if (!NOTIFY_ENABLED) return;
+  String m = msg;
+  if ((int)m.length() > NOTIFY_MAX_LEN) m = m.substring(0, NOTIFY_MAX_LEN - 15) + "...(gekuerzt)";
+  HTTPClient http;
+  http.setTimeout(5000);
+  if (String(NOTIFY_TYP) == "WEBHOOK") {
+    if (!http.begin(NOTIFY_WEBHOOK_URL)) return;
+    http.addHeader("Content-Type", "application/json");
+    http.POST(String("{\"message\":\"") + jsonEscape(m) + "\"}");
+    http.end();
+  } else {
+    WiFiClientSecure client;
+    client.setInsecure();
+    String url = String("https://api.callmebot.com/")
+               + (String(NOTIFY_TYP) == "SIGNAL" ? "signal/send.php?phone=" : "whatsapp.php?phone=")
+               + NOTIFY_PHONE + "&apikey=" + NOTIFY_APIKEY + "&text=" + urlEncodeSimple(m);
+    if (!http.begin(client, url)) return;
+    http.GET();
+    http.end();
+  }
+}
+
+// kleinste Zellspannung / niedrigste Pack-Temperatur aus dem Report-Body
+static int jsonFindInt(const String& s, int from, const char* name) {
+  String key = String("\"") + name + "\":";
+  int p = s.indexOf(key, from);
+  if (p < 0) return -9999;
+  p += key.length();
+  while (p < (int)s.length() && (s[p] == ' ' || s[p] == '\t')) p++;
+  bool neg = false;
+  if (p < (int)s.length() && s[p] == '-') { neg = true; p++; }
+  int v = 0; bool any = false;
+  while (p < (int)s.length() && s[p] >= '0' && s[p] <= '9') { v = v * 10 + (s[p] - '0'); p++; any = true; }
+  return any ? (neg ? -v : v) : -9999;
+}
+static void wdParsePacks(int idx, const String& body) {
+  WdState& w = g_wdS[idx];
+  for (int p = 0; p < 4; p++) w.packMinVol[p] = 0;
+  w.packTempLow = 0;
+  int pos = body.indexOf("\"packData\"");
+  if (pos < 0) return;
+  int end = body.indexOf(']', pos);
+  if (end < 0) end = body.length();
+  int i = pos;
+  int pk = 0;
+  while (pk < 4) {
+    int a = body.indexOf('{', i);
+    if (a < 0 || a >= end) break;
+    int b = body.indexOf('}', a);
+    if (b < 0 || b > end) break;
+    String obj = body.substring(a, b + 1);
+    int mv = jsonFindInt(obj, 0, "minVol");
+    if (mv > 0) w.packMinVol[pk] = mv;
+    int mt = jsonFindInt(obj, 0, "maxTemp");
+    if (mt > 500) {
+      int tc = (mt - 2731) / 10;
+      if (w.packTempLow == 0 || tc < w.packTempLow) w.packTempLow = tc;
+    }
+    pk++;
+    i = b + 1;
+  }
+}
+static void kvsSetNum(const char* key, long val) {
+  kvsDoc[key] = val;
+  kvsSave();
+}
+static void wdLockDischarge(int i) {
+  DevCfg& c = g_dev[i];
+  if (!c.dischargeAllowed) return;
+  c.dischargeAllowed = false;
+  char k[40];
+  snprintf(k, sizeof(k), "zdmc_dev%d_dischargeAllowed", i);
+  kvsSetNum(k, 0);
+  logLine(String("  ") + c.label + ": Entladesperre gesetzt (Zellspannung niedrig)");
+}
+static void wdOnReport(int idx, const String& body) {
+  wdParsePacks(idx, body);
+  DevCfg& c = g_dev[idx]; DevState& s = g_s[idx]; WdState& w = g_wdS[idx];
+  // Zellspannung: Meldung + Entladesperre
+  bool anyLow = false;
+  for (int p = 0; p < 4; p++) {
+    int mv = w.packMinVol[p];
+    if (mv <= 0) continue;
+    float v = mv / 100.0f;
+    if (mv < (int)lroundf(g_wd.minVoltWarn * 100.0f) && !w.lowVoltSent[p]) {
+      w.lowVoltSent[p] = true; w.lowVoltCount++;
+      notifyMsg(String("⚠️ ") + c.label + " Zelle " + String(p + 1) + " nur " + String(v, 2) + "V");
+      anyLow = true;
+    } else if (mv > (int)lroundf(g_wd.minVoltReset * 100.0f) && w.lowVoltSent[p]) {
+      w.lowVoltSent[p] = false;
+      if (w.lowVoltCount > 0) w.lowVoltCount--;
+    }
+  }
+  if (anyLow) wdLockDischarge(idx);
+  // lastFull: bei 100 % Datum in KVS merken
+  if (s.soc == 100) {
+    long today = todayNum();
+    if (today && w.lastFull != today) {
+      w.lastFull = today;
+      char k[40];
+      snprintf(k, sizeof(k), "zdmc_dev%d_lastFull", idx);
+      kvsSetNum(k, today);
+      logLine(String("  ") + c.label + ": Vollladung (100 %) am " + String(today) + " gespeichert.");
+    }
+  }
+}
+static void wdCheckHub(int i, bool ok) {
+  if (!g_wd.enabled) return;
+  DevCfg& c = g_dev[i]; DevState& s = g_s[i]; WdState& w = g_wdS[i];
+  unsigned long now = millis();
+  if (!ok) {
+    if (w.failSince == 0) {
+      w.failSince = now;
+      strncpy(w.failReason, "nicht erreichbar", sizeof(w.failReason) - 1);
+      w.failReason[sizeof(w.failReason) - 1] = 0;
+      w.heatOffSince = 0;
+    }
+    unsigned long mins = (now - w.failSince) / 60000UL;
+    if (!w.offlineMsg && mins >= (unsigned long)g_wd.offlineAlarmMin) {
+      w.offlineMsg = true;
+      notifyMsg(String("❌ ") + c.label + ": " + w.failReason + " seit " + String(mins) + " min");
+    }
+    return;
+  }
+  if (w.failSince != 0) {
+    if (w.offlineMsg) notifyMsg(String("✅ ") + c.label + ": wieder erreichbar");
+    w.failSince = 0; w.failReason[0] = 0; w.offlineMsg = false;
+  }
+  if (s.soc >= g_wd.vollSchwelle && !w.vollMsg) {
+    w.vollMsg = true;
+    notifyMsg(String("🔋 ") + c.label + " voll (" + String(s.soc) + "%)");
+  } else if (s.soc < g_wd.entladeReset) {
+    w.vollMsg = false;
+  }
+  if (s.temp > 0) {
+    float ht = (s.temp - 2731) / 10.0f;
+    if (ht > g_wd.tempWarn) {
+      if (!w.tempMsg) {
+        w.tempMsg = true;
+        notifyMsg(String("🔥 ") + c.label + " Temp hoch: " + String(ht, 1) + "C");
+      }
+    } else if (ht < g_wd.tempReset) {
+      w.tempMsg = false;
+    }
+  }
+  if (s.heatState == 1) {
+    if (!w.heatMsg) {
+      w.heatMsg = true;
+      notifyMsg(String("♨️ ") + c.label + ": Heizung an");
+    }
+    w.heatOffSince = 0;
+  } else if (s.heatState == 0 && w.heatMsg) {
+    if (w.heatOffSince == 0) w.heatOffSince = now;
+    else if (now - w.heatOffSince >= 30UL * 60000UL) { w.heatMsg = false; w.heatOffSince = 0; }
+  } else {
+    w.heatOffSince = 0;
+  }
+}
+static void wdCheckNotFull() {
+  long today = todayNum();
+  if (!today) return;
+  for (int i = 0; i < NDEV; i++) {
+    WdState& w = g_wdS[i];
+    if (w.lastFull <= 0) continue;
+    long days = dateNumToDays(today) - dateNumToDays(w.lastFull);
+    if (days >= g_wd.notFullDays) {
+      if (!w.notFullMsg) {
+        w.notFullMsg = true;
+        notifyMsg(String("⚠️ ") + g_dev[i].label + " seit " + String(days) + " Tagen nicht voll");
+      }
+    } else {
+      w.notFullMsg = false;
+    }
+  }
+}
+static String wdDeviceValues(int i) {
+  DevState& s = g_s[i]; WdState& w = g_wdS[i];
+  if (!s.available) return "n/a";
+  String r = String(s.soc) + "%, Hub ";
+  r += (s.temp > 0 ? String((s.temp - 2731) / 10.0f, 1) + "C" : String("n/a"));
+  r += ", Pack " + (w.packTempLow > 0 ? String(w.packTempLow) + "C" : String("n/a"));
+  r += ", " + (w.packMinVol[0] > 0 ? String(w.packMinVol[0] / 100.0f, 2) + "V" : String("n/a"));
+  return r;
+}
+static void wdSendDigest(bool sunset) {
+  String msg = sunset ? String("🌇 Abend-Update:") : String("🌅 Morgen-Update:");
+  for (int i = 0; i < NDEV; i++) {
+    String lbl = String(g_dev[i].label);
+    if (lbl.length() > 12) lbl = lbl.substring(0, 12);
+    msg += "\n" + lbl + ": " + wdDeviceValues(i);
+  }
+  notifyMsg(msg);
+  if (!sunset) wdCheckNotFull();
+}
+// Sonnenauf-/untergang (NOAA-Naeherung) in lokalen Minuten
+static bool sunTimes(struct tm& t, float& riseMin, float& setMin) {
+  int n = t.tm_yday + 1;
+  float gamma = 2.0f * PI / 365.0f * (n - 1);
+  float eqtime = 229.18f * (0.000075f + 0.001868f * cosf(gamma) - 0.032077f * sinf(gamma)
+                 - 0.014615f * cosf(2 * gamma) - 0.040849f * sinf(2 * gamma));
+  float decl = 0.006918f - 0.399912f * cosf(gamma) + 0.070257f * sinf(gamma)
+               - 0.006758f * cosf(2 * gamma) + 0.000907f * sinf(2 * gamma)
+               - 0.002697f * cosf(3 * gamma) + 0.00148f * sinf(3 * gamma);
+  float latr = LOC_LAT * PI / 180.0f;
+  float x = cosf(90.833f * PI / 180.0f) / (cosf(latr) * cosf(decl)) - tanf(latr) * tanf(decl);
+  if (x < -1.0f) x = -1.0f;
+  if (x > 1.0f) x = 1.0f;
+  float ha = acosf(x) * 180.0f / PI;
+  float riseUTC = 720.0f - 4.0f * (LOC_LON + ha) - eqtime;
+  float setUTC = 720.0f - 4.0f * (LOC_LON - ha) - eqtime;
+  time_t now = time(nullptr);
+  struct tm lt, gt;
+  localtime_r(&now, &lt);
+  gmtime_r(&now, &gt);
+  int offMin = (lt.tm_hour * 60 + lt.tm_min) - (gt.tm_hour * 60 + gt.tm_min);
+  if (offMin > 720) offMin -= 1440;
+  else if (offMin < -720) offMin += 1440;
+  riseMin = riseUTC + offMin;
+  setMin = setUTC + offMin;
+  if (riseMin < 0) riseMin += 1440; else if (riseMin >= 1440) riseMin -= 1440;
+  if (setMin < 0) setMin += 1440; else if (setMin >= 1440) setMin -= 1440;
+  return true;
+}
+static int g_lastSunriseDay = -1, g_lastSunsetDay = -1;
+static void wdAstroCheck() {
+  if (!g_wd.enabled) return;
+  struct tm t;
+  if (!getLocalTime(&t, 0)) return;
+  if (t.tm_year + 1900 < 2024) return;
+  float riseMin, setMin;
+  if (!sunTimes(t, riseMin, setMin)) return;
+  int nowMin = t.tm_hour * 60 + t.tm_min;
+  int rise = (int)lroundf(riseMin) + g_wd.sunriseOffsetMin;
+  int setv = (int)lroundf(setMin) + g_wd.sunsetOffsetMin;
+  if (rise < 0) rise += 1440; else if (rise >= 1440) rise -= 1440;
+  if (setv < 0) setv += 1440; else if (setv >= 1440) setv -= 1440;
+  if (g_lastSunriseDay != t.tm_yday && nowMin >= rise) { g_lastSunriseDay = t.tm_yday; wdSendDigest(false); }
+  if (g_lastSunsetDay != t.tm_yday && nowMin >= setv) { g_lastSunsetDay = t.tm_yday; wdSendDigest(true); }
+}
+static void wdLoadLastFull() {
+  for (int i = 0; i < NDEV; i++) {
+    char k[40];
+    snprintf(k, sizeof(k), "zdmc_dev%d_lastFull", i);
+    if (!kvsDoc[k].isNull()) g_wdS[i].lastFull = kvsDoc[k].as<long>();
+  }
+}
+
 // ---------------------------------------------------------------- HTTP-Helfer (Geräte)
 static bool httpGetString(const char* url, String& out) {
   HTTPClient http;
@@ -310,6 +655,7 @@ static bool readDevice(int idx) {
   s.zenPower = (acm == 2) ? (p["outputHomePower"] | 0)
              : (acm == 1) ? -(p["gridInputPower"] | 0) : 0;
   s.available = true;
+  wdOnReport(idx, body);
   return true;
 }
 
@@ -734,6 +1080,7 @@ static void calculate() {
 
 // ---------------------------------------------------------------- Zyklus
 static unsigned long g_lastCycle = 0;
+static unsigned long g_lastWd = 0;
 static void runCycle() {
   if (g_idleSkipEnabled && g_idleSkipRemaining > 0) {
     g_idleSkipRemaining--;
@@ -744,7 +1091,7 @@ static void runCycle() {
   }
   g_idleSkipActiveThisCycle = false;
   for (int i = 0; i < NDEV; i++) g_s[i].available = false;
-  for (int i = 0; i < NDEV; i++) readDevice(i);
+  for (int i = 0; i < NDEV; i++) { bool ok = readDevice(i); wdCheckHub(i, ok); }
   readGridPower();
   calculate();
   if (!g_socSyncDone) { g_socSyncDone = true; syncSocLimitsAll(); }
@@ -793,7 +1140,7 @@ static String buildConfig() {
   d["dischargeStartupPower"] = g_dischargeStartupPower;
   d["dischargeResetMargin"] = g_dischargeResetMargin;
   JsonObject wd = d["watchdog"].to<JsonObject>();
-  wd["enabled"] = true; wd["minVoltWarn"] = 2.9; wd["minVoltReset"] = 3.1;
+  wd["enabled"] = g_wd.enabled; wd["minVoltWarn"] = g_wd.minVoltWarn; wd["minVoltReset"] = g_wd.minVoltReset;
   d["kvsHost"] = nullptr;
   JsonArray devs = d["devices"].to<JsonArray>();
   for (int i = 0; i < NDEV; i++) {
@@ -891,6 +1238,7 @@ void setup() {
 
   kvsLoad();
   applyKvsOverrides();
+  wdLoadLastFull();
 
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
@@ -898,6 +1246,9 @@ void setup() {
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) { delay(300); Serial.print("."); }
   Serial.println();
   if (WiFi.status() == WL_CONNECTED) { Serial.print("WiFi OK, IP: "); Serial.println(WiFi.localIP()); }
+
+  // NTP (Europe/Berlin) fuer Datum/Zeit (lastFull, Morgen-/Abend-Digest)
+  configTzTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.cloudflare.com", "de.pool.ntp.org");
 
   server.on("/", h_root);
   server.on("/script/1/config_api", h_config);
@@ -933,6 +1284,10 @@ void setup() {
 void loop() {
   server.handleClient();
   ArduinoOTA.handle();
+  if (millis() - g_lastWd >= 30000UL) {
+    g_lastWd = millis();
+    wdAstroCheck();
+  }
   if (millis() - g_lastCycle >= (unsigned long)g_interval) {
     g_lastCycle = millis();
     runCycle();

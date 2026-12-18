@@ -20,6 +20,10 @@ und ist kompatibel mit dem Surfer-Dashboard/Proxy.
   `gridReverse` dynamisch (alle voll → 2, wieder Luft → 1) und synct
   minSoc/gridOffMode/inputLimit nach KVS-Änderungen
 - WebServer auf Port 80 mit den Endpunkten des Surfer-Dashboards
+- **Watchdog** (Port von `zendash_watch_mini.js`): Offline-Alarm, Akku voll,
+  Temperatur, Heizung an, Zellspannung + Entladesperre, `lastFull` /
+  „seit N Tagen nicht voll“, Morgen-/Abend-Digest, Benachrichtigungen
+  (WhatsApp/Signal/Webhook) — s. „Watchdog & Benachrichtigungen“
 
 ## Dry-Run
 
@@ -42,6 +46,30 @@ haben (wie in `controller.js`).
 läuft (z. B. Pi-Variante, HEMS, Shelly-Controller, …), diese vorher stoppen.
 Sonst schreiben zwei Regler gegeneinander. Nach dem Umschalten im Log prüfen,
 dass keine `[DRYRUN]`-Zeilen mehr kommen.
+
+## Watchdog & Benachrichtigungen
+
+Port von `zendash_watch_mini.js`:
+
+- **Offline-Alarm** — Gerät `offlineAlarmMin` (10) min nicht erreichbar → ❌; wieder da → ✅
+- **Akku voll** — SoC ≥ `vollSchwelle` (99 %) → 🔋; unter `entladeReset` (90 %) wieder scharf
+- **Temperatur** — `hyperTmp` über `tempWarn` (45 °C) → 🔥; unter `tempReset` (30 °C) wieder scharf
+- **Heizung** — `heatState == 1` → ♨️; nach 30 min aus wieder scharf
+- **Zellspannung** — Pack-`minVol` unter `minVoltWarn` (2,9 V) → ⚠️ + Entladesperre
+  (`zdmc_dev<i>_dischargeAllowed = 0` in KVS); über `minVoltReset` (3,1 V) wieder frei
+- **lastFull / „nicht voll“** — bei 100 % Datum `zdmc_dev<i>_lastFull` in KVS;
+  seit `notFullDays` (20) Tagen nicht voll → ⚠️
+- **Morgen-/Abend-Digest** — bei Sonnenauf-/untergang (aus `LOC_LAT`/`LOC_LON`, NTP)
+  eine Statuszeile pro Gerät; morgens zusätzlich die „nicht voll“-Prüfung
+
+Schwellwerte stehen im Sketch in `struct WdCfg g_wd`.
+
+**Meldungen** (Standard: **aus**) — `NOTIFY_ENABLED = true` setzen und dann:
+- `NOTIFY_TYP = "WHATSAPP"` oder `"SIGNAL"`: CallMeBot `NOTIFY_PHONE` + `NOTIFY_APIKEY`
+- `NOTIFY_TYP = "WEBHOOK"`: POST `{"message":"…"}` an `NOTIFY_WEBHOOK_URL` (z. B. HA-Webhook)
+
+Zeit kommt per NTP (`configTzTime`, Europe/Berlin) — ohne WLAN bleiben `lastFull`
+und Digest einfach aus. Alle Meldungen landen zusätzlich im `/log` (`[Meldung] …`).
 
 ## Getestete Boards
 
