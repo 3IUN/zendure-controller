@@ -225,6 +225,7 @@ struct WdState {
   char failReason[24] = "";
   long lastFull = 0;                    // Datum YYYYMMDD der letzten Vollladung
   int  packMinVol[4] = {0, 0, 0, 0};    // Rohwert (100 = 1.00 V), 0 = unbekannt
+  int  packTemp[4] = {0, 0, 0, 0};      // C, 0 = unbekannt
   int  packTempLow = 0;                 // C, 0 = unbekannt
   bool lowVoltSent[4] = {false, false, false, false};
   int  lowVoltCount = 0;
@@ -322,6 +323,7 @@ static int jsonFindInt(const String& s, int from, const char* name) {
 static void wdParsePacks(int idx, const String& body) {
   WdState& w = g_wdS[idx];
   for (int p = 0; p < 4; p++) w.packMinVol[p] = 0;
+  for (int p = 0; p < 4; p++) w.packTemp[p] = 0;
   w.packTempLow = 0;
   int pos = body.indexOf("\"packData\"");
   if (pos < 0) return;
@@ -340,6 +342,7 @@ static void wdParsePacks(int idx, const String& body) {
     int mt = jsonFindInt(obj, 0, "maxTemp");
     if (mt > 500) {
       int tc = (mt - 2731) / 10;
+      w.packTemp[pk] = tc;
       if (w.packTempLow == 0 || tc < w.packTempLow) w.packTempLow = tc;
     }
     pk++;
@@ -1113,16 +1116,27 @@ static String buildStatus() {
   JsonArray hubs = d["hubs"].to<JsonArray>();
   for (int i = 0; i < NDEV; i++) {
     DevState& s = g_s[i];
+    WdState& w = g_wdS[i];
     JsonObject h = hubs.add<JsonObject>();
     h["id"] = i; h["soc"] = s.soc; h["power"] = s.zenPower; h["acMode"] = s.acMode;
     h["socLimit"] = s.socLimit; h["gridReverse"] = s.gridReverse; h["pv"] = s.solarIn;
-    h["minVol"] = 0; h["online"] = s.available; h["home"] = s.home; h["gridIn"] = s.gridIn;
+    int mv = 0;
+    for (int p = 0; p < 4; p++) if (w.packMinVol[p] > 0 && (mv == 0 || w.packMinVol[p] < mv)) mv = w.packMinVol[p];
+    h["minVol"] = mv; h["online"] = s.available; h["home"] = s.home; h["gridIn"] = s.gridIn;
     h["packIn"] = s.packIn; h["packOut"] = s.packOut;
     h["socSet"] = s.socSet / 10;          // Gerät: 1000 -> 100 %
     h["minSocHw"] = s.minSocHw / 10;      // Gerät: 450 -> 45 %
     h["temp"] = (s.temp - 2731) / 10;     // hyperTmp 2951 -> 22 °C
     h["gridOffModeHw"] = s.gridOffModeHw; h["heatState"] = s.heatState;
-    h["packTempLow"] = 0; h["isError"] = s.isError; h["packs"].to<JsonArray>(); h["offGrid"] = s.offGrid;
+    h["packTempLow"] = w.packTempLow; h["isError"] = s.isError;
+    JsonArray pa = h["packs"].to<JsonArray>();
+    for (int p = 0; p < 4; p++) {
+      if (w.packMinVol[p] <= 0) continue;
+      JsonArray e = pa.add<JsonArray>();
+      if (w.packTemp[p] > 0) e.add(w.packTemp[p]); else e.add(nullptr);
+      e.add(w.packMinVol[p]);
+    }
+    h["offGrid"] = s.offGrid;
   }
   JsonObject mem = d["mem"].to<JsonObject>();
   mem["freeHeap"] = ESP.getFreeHeap();
