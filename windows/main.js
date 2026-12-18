@@ -50,11 +50,51 @@ function replaceConfigBlock(script, cfgJs){
   return script.slice(0, m) + cfg + script.slice(i);
 }
 
+// ---------- Zusatz-Geraete aus cfg/mqtt_devices.json (Zendure MQTT Add-on) ----------
+// Die Datei wird vom Add-on geschrieben; hier werden die Eintraege an CONFIG.devices
+// angehaengt (bestehende Geraete/IPs bleiben unveraendert).
+function loadMqttDevices(){
+  try {
+    const p = path.join(CFG_DIR, "mqtt_devices.json");
+    if(!fs.existsSync(p)) return [];
+    const a = JSON.parse(fs.readFileSync(p, "utf8"));
+    return Array.isArray(a) ? a : [];
+  } catch(e){ console.log("[main] mqtt_devices.json unlesbar: "+e); return []; }
+}
+
+function mergeMqttDevices(cfgText, jsFile){
+  const extra = loadMqttDevices();
+  if(!extra.length) return cfgText;
+  let obj;
+  try { obj = new Function(cfgText + "\nreturn (typeof CONFIG !== 'undefined') ? CONFIG : null;")(); }
+  catch(e){ console.log("[main] mqtt_devices: CONFIG nicht auswertbar: "+e); return cfgText; }
+  if(!obj || !Array.isArray(obj.devices)) return cfgText;
+  const have = {};
+  for (const d of obj.devices) if (d && d.ip) have[String(d.ip)] = true;
+  let n = 0;
+  for (const m of extra) {
+    if(!m || !m.ip || have[String(m.ip)]) continue;
+    const d = Object.assign({
+      label: String(m.ip), minSoc: 10, maxSoc: 100,
+      dischargeAllowed: true, reverse: true,
+      maxInputPower: 1200, maxOutput: 1200, inputLimit: 0
+    }, m);
+    delete d.name;
+    obj.devices.push(d);
+    have[String(d.ip)] = true;
+    n++;
+  }
+  if(!n) return cfgText;
+  console.log("[main] "+n+" MQTT-Geraet(e) aus mqtt_devices.json in "+path.basename(jsFile)+" gemerged");
+  return "let CONFIG = " + JSON.stringify(obj, null, 1) + ";";
+}
+
 function loadAndInject(jsFile, cfgFile){
   const js = fs.readFileSync(jsFile,"utf8");
-  const cfg = loadConfigFile(cfgFile);
+  let cfg = loadConfigFile(cfgFile);
   if(!cfg){ console.log("[main] keine CONFIG: "+cfgFile+" (lauf ohne Injektion)"); return js; }
-  const out = replaceConfigBlock(js, cfg.trim());
+  cfg = mergeMqttDevices(cfg.trim(), jsFile);
+  const out = replaceConfigBlock(js, cfg);
   console.log("[main] "+path.basename(jsFile)+" geladen mit CONFIG aus "+path.basename(cfgFile));
   return out;
 }
