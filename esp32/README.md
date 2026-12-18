@@ -71,6 +71,14 @@ Schwellwerte stehen im Sketch in `struct WdCfg g_wd`.
 Zeit kommt per NTP (`configTzTime`, Europe/Berlin) — ohne WLAN bleiben `lastFull`
 und Digest einfach aus. Alle Meldungen landen zusätzlich im `/log` (`[Meldung] …`).
 
+## Tests (Compile-Matrix)
+
+`tests/compile_matrix.sh` baut den Sketch fuer NDEV = 1, 2, 3 (ESP32-S3) und einmal
+fuer den C3 — faengt Fehler wie feste 3er-Array-Initialisierer ab:
+```bash
+./tests/compile_matrix.sh
+```
+
 ## Getestete Boards
 
 - **ESP32-S3** (4 MB Flash): Standard-Schema, ~90 % Flash

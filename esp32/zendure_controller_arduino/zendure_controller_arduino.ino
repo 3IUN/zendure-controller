@@ -1,7 +1,8 @@
 // Zendure-Controller auf ESP32-S3 (Arduino) — Vollport des Pi-/Shelly-Reglers
 //
 // Port von zendure-controller-pi (Node.js: controller.js + zendash_watch_mini.js)
-// nach Arduino/C++.  STATUS: alle Phasen, GLOBAL DRY-RUN (schreibt nie ans Gerät).
+// nach Arduino/C++.  STATUS: Regelung/SoC-Sync/Watchdog; DRY-RUN ist Standard
+// (FORCE_DRY_RUN = true), mit false schreibt der Regler an die Geräte.
 //
 // Enthalten:
 //  - WiFi + WebServer: /script/1/{config_api,status_api,kvs_set_api}, /status,
@@ -12,7 +13,8 @@
 //  - Regel-Logik: Setpoint, Hysterese, Dämpfung/Jump, Verteilung
 //    (single/spread, sticky device, water-fill), Bypass-Korrektur,
 //    Richtungs-Cooldown, Standby-smartMode, Idle-Skip — 1:1 aus controller.js
-//  - DRY-RUN: applyOutputs druckt nur "[DRYRUN] würde schreiben: ..." (kein POST)
+//  - DRY-RUN (Standard): applyOutputs loggt nur "[DRYRUN] ..." (kein POST); mit
+//    FORCE_DRY_RUN = false wird per sendProps() -> POST /properties/write geschrieben
 //  - Watchdog (Port von zendash_watch_mini.js): Offline-Alarm, Akku voll,
 //    Temperatur, Heizung an, Zellspannung (minVol) + Entladesperre,
 //    lastFull / "seit N Tagen nicht voll", Morgen-/Abend-Digest (NTP)
@@ -81,6 +83,7 @@ static int   g_chargeResetMargin = 10;
 static int   g_dischargeStartupPower = 35;
 static int   g_dischargeStopPower = 15;
 static int   g_interval = 4500;
+static unsigned long g_lastCycle = 0;   // fuer notifyPump (Sende-Fenster zwischen den Zyklen)
 static int   g_directionChangeHoldCycles = 4;
 static bool  g_standbySmartModeZero = false;
 static bool  g_kvsEnabled = true;
@@ -170,9 +173,21 @@ static long kvsGetNum(const char* key, long def) {
   return kvsDoc[key].as<long>();
 }
 
+// Manuelles Laden: Entladen aus, Laden vom Netz aus, inputLimit > 0 (wie im Watchdog)
+static bool isManualActive(int i) {
+  DevCfg& c = g_dev[i];
+  return (!c.dischargeAllowed && !c.reverse && c.inputLimit > 0);
+}
+static bool g_manActive[NDEV];
+static bool g_manPreDis[NDEV];
+static bool g_manPreRev[NDEV];
+
 // KVS-Overrides anwenden (wie readKvsOverrides im controller.js)
 static void applyKvsOverrides() {
   if (!g_kvsEnabled) return;
+  // Vorzustand merken (fuer Auto-Stop: Rueckkehr aus manuellem Laden)
+  bool prevDis[NDEV], prevRev[NDEV];
+  for (int i = 0; i < NDEV; i++) { prevDis[i] = g_dev[i].dischargeAllowed; prevRev[i] = g_dev[i].reverse; }
   g_setpoint = (int)kvsGetNum("zdmc_setpoint", g_setpoint);
   g_dischargeResetMargin = (int)kvsGetNum("zdmc_dischargeResetMargin", g_dischargeResetMargin);
   g_dischargeFixed = (int)kvsGetNum("zdmc_dischargeFixed", g_dischargeFixed);
@@ -188,6 +203,12 @@ static void applyKvsOverrides() {
     if (!kvsDoc[k].isNull()) g_dev[i].inputLimit = kvsDoc[k].as<int>();
     snprintf(k, sizeof(k), "zdmc_dev%d_gridOffMode", i);
     if (!kvsDoc[k].isNull()) g_dev[i].gridOffMode = kvsDoc[k].as<int>();
+  }
+  // Uebergaenge in/aus manuellem Laden erkennen (Vorzustand merken)
+  for (int i = 0; i < NDEV; i++) {
+    bool man = isManualActive(i);
+    if (man && !g_manActive[i]) { g_manPreDis[i] = prevDis[i]; g_manPreRev[i] = prevRev[i]; }
+    g_manActive[i] = man;
   }
 }
 
@@ -218,16 +239,19 @@ static const char* NOTIFY_PHONE = "<PHONE>";          // CallMeBot (WHATSAPP/SIG
 static const char* NOTIFY_APIKEY = "<APIKEY>";
 static const char* NOTIFY_WEBHOOK_URL = "http://<IP-ADRESSE>:8123/api/webhook/<deine-webhook-id>";
 static const int   NOTIFY_MAX_LEN = 900;
+static const int   NOTIFY_TIMEOUT_MS = 4000;
+static const int   NOTIFY_QUEUE_MAX = 8;
 
+static const int MAX_PACKS = 8;   // Akkupacks pro Geraet (Hyper: bis 4, Reserve)
 struct WdState {
   bool offlineMsg = false, vollMsg = false, tempMsg = false, heatMsg = false, notFullMsg = false;
   unsigned long failSince = 0, heatOffSince = 0;
   char failReason[24] = "";
   long lastFull = 0;                    // Datum YYYYMMDD der letzten Vollladung
-  int  packMinVol[4] = {0, 0, 0, 0};    // Rohwert (100 = 1.00 V), 0 = unbekannt
-  int  packTemp[4] = {0, 0, 0, 0};      // C, 0 = unbekannt
+  int  packMinVol[MAX_PACKS];           // Rohwert (100 = 1.00 V), 0 = unbekannt
+  int  packTemp[MAX_PACKS];             // C, 0 = unbekannt
   int  packTempLow = 0;                 // C, 0 = unbekannt
-  bool lowVoltSent[4] = {false, false, false, false};
+  bool lowVoltSent[MAX_PACKS];
   int  lowVoltCount = 0;
 };
 static WdState g_wdS[NDEV];
@@ -249,24 +273,19 @@ static long todayNum() {
   return (long)(t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday;
 }
 static String urlEncodeSimple(const String& s) {
+  // URL-Kodierung inkl. UTF-8 (Emojis/Umlaute werden zu %XX-Prozentfolgen)
+  static const char* hex = "0123456789ABCDEF";
   String o;
+  o.reserve(s.length() * 2);
   for (unsigned int i = 0; i < s.length(); i++) {
-    char c = s[i];
-    switch (c) {
-      case ' ': o += "%20"; break;
-      case '\n': o += "%0A"; break;
-      case '%': o += "%25"; break;
-      case '&': o += "%26"; break;
-      case '+': o += "%2B"; break;
-      case '#': o += "%23"; break;
-      case ':': o += "%3A"; break;
-      case ',': o += "%2C"; break;
-      case '!': o += "%21"; break;
-      case '(': o += "%28"; break;
-      case ')': o += "%29"; break;
-      default:
-        if ((unsigned char)c >= 128) o += "?";
-        else o += c;
+    unsigned char c = (unsigned char)s[i];
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        || c == '-' || c == '_' || c == '.' || c == '~') {
+      o += (char)c;
+    } else {
+      o += '%';
+      o += hex[(c >> 4) & 0xF];
+      o += hex[c & 0xF];
     }
   }
   return o;
@@ -283,13 +302,15 @@ static String jsonEscape(const String& s) {
   }
   return o;
 }
-static void notifyMsg(const String& msg) {
-  logLine(String("[Meldung] ") + msg);
-  if (!NOTIFY_ENABLED) return;
+// Benachrichtigungen: einreihen (nie mitten im Regel-Zyklus senden)
+static String g_notifyQ[NOTIFY_QUEUE_MAX];
+static int g_notifyQn = 0;
+
+static void notifySendNow(const String& msg) {
   String m = msg;
   if ((int)m.length() > NOTIFY_MAX_LEN) m = m.substring(0, NOTIFY_MAX_LEN - 15) + "...(gekuerzt)";
   HTTPClient http;
-  http.setTimeout(5000);
+  http.setTimeout(NOTIFY_TIMEOUT_MS);
   if (String(NOTIFY_TYP) == "WEBHOOK") {
     if (!http.begin(NOTIFY_WEBHOOK_URL)) return;
     http.addHeader("Content-Type", "application/json");
@@ -307,6 +328,29 @@ static void notifyMsg(const String& msg) {
   }
 }
 
+static void notifyMsg(const String& msg) {
+  logLine(String("[Meldung] ") + msg);
+  if (!NOTIFY_ENABLED) return;
+  if (g_notifyQn >= NOTIFY_QUEUE_MAX) {
+    for (int i = 1; i < NOTIFY_QUEUE_MAX; i++) g_notifyQ[i - 1] = g_notifyQ[i];
+    g_notifyQn = NOTIFY_QUEUE_MAX - 1;
+    logLine("[Meldung] Warteschlange voll - aelteste Meldung verworfen");
+  }
+  g_notifyQ[g_notifyQn++] = msg;
+}
+
+// im loop() aufrufen, wenn gerade kein Zyklus laeuft (Fenster zwischen den Zyklen)
+static void notifyPump() {
+  if (!NOTIFY_ENABLED || g_notifyQn == 0) return;
+  unsigned long since = millis() - g_lastCycle;
+  if (since < 300UL) return;
+  if (since + 1500UL >= (unsigned long)g_interval) return;
+  String m = g_notifyQ[0];
+  for (int i = 1; i < g_notifyQn; i++) g_notifyQ[i - 1] = g_notifyQ[i];
+  g_notifyQn--;
+  notifySendNow(m);
+}
+
 // kleinste Zellspannung / niedrigste Pack-Temperatur aus dem Report-Body
 static int jsonFindInt(const String& s, int from, const char* name) {
   String key = String("\"") + name + "\":";
@@ -322,8 +366,8 @@ static int jsonFindInt(const String& s, int from, const char* name) {
 }
 static void wdParsePacks(int idx, const String& body) {
   WdState& w = g_wdS[idx];
-  for (int p = 0; p < 4; p++) w.packMinVol[p] = 0;
-  for (int p = 0; p < 4; p++) w.packTemp[p] = 0;
+  for (int p = 0; p < MAX_PACKS; p++) w.packMinVol[p] = 0;
+  for (int p = 0; p < MAX_PACKS; p++) w.packTemp[p] = 0;
   w.packTempLow = 0;
   int pos = body.indexOf("\"packData\"");
   if (pos < 0) return;
@@ -331,7 +375,7 @@ static void wdParsePacks(int idx, const String& body) {
   if (end < 0) end = body.length();
   int i = pos;
   int pk = 0;
-  while (pk < 4) {
+  while (pk < MAX_PACKS) {
     int a = body.indexOf('{', i);
     if (a < 0 || a >= end) break;
     int b = body.indexOf('}', a);
@@ -367,7 +411,7 @@ static void wdOnReport(int idx, const String& body) {
   DevCfg& c = g_dev[idx]; DevState& s = g_s[idx]; WdState& w = g_wdS[idx];
   // Zellspannung: Meldung + Entladesperre
   bool anyLow = false;
-  for (int p = 0; p < 4; p++) {
+  for (int p = 0; p < MAX_PACKS; p++) {
     int mv = w.packMinVol[p];
     if (mv <= 0) continue;
     float v = mv / 100.0f;
@@ -511,6 +555,7 @@ static bool sunTimes(struct tm& t, float& riseMin, float& setMin) {
   return true;
 }
 static int g_lastSunriseDay = -1, g_lastSunsetDay = -1;
+static bool g_astroInit = false;
 static void wdAstroCheck() {
   if (!g_wd.enabled) return;
   struct tm t;
@@ -523,6 +568,12 @@ static void wdAstroCheck() {
   int setv = (int)lroundf(setMin) + g_wd.sunsetOffsetMin;
   if (rise < 0) rise += 1440; else if (rise >= 1440) rise -= 1440;
   if (setv < 0) setv += 1440; else if (setv >= 1440) setv -= 1440;
+  if (!g_astroInit) {
+    // erster gueltiger Zeitpunkt nach dem Boot: heute faellige Digests NICHT sofort schicken
+    g_astroInit = true;
+    g_lastSunriseDay = (nowMin < rise) ? (t.tm_yday - 1) : t.tm_yday;
+    g_lastSunsetDay  = (nowMin < setv) ? (t.tm_yday - 1) : t.tm_yday;
+  }
   if (g_lastSunriseDay != t.tm_yday && nowMin >= rise) { g_lastSunriseDay = t.tm_yday; wdSendDigest(false); }
   if (g_lastSunsetDay != t.tm_yday && nowMin >= setv) { g_lastSunsetDay = t.tm_yday; wdSendDigest(true); }
 }
@@ -558,7 +609,7 @@ static bool httpPostJson(const char* url, const String& body, int* codeOut) {
 }
 
 // Schreibt properties an ein SolarFlow-Gerät: POST http://<ip>/properties/write
-// Body: {"sn":"<sn>","properties":{...}}  (Dry-Run: nur Log, kein POST)
+// Body: {"sn":"<sn>","properties":{...}}  (DRY-RUN: nur Log, kein POST)
 static bool sendProps(int i, const String& propsJson) {
   DevState& st = g_s[i]; DevCfg& c = g_dev[i];
   if (!st.sn[0]) { logLine(String("  ") + c.label + ": keine Seriennummer - Schreiben uebersprungen"); return false; }
@@ -1008,7 +1059,8 @@ static void applyOutputs(const int targets[]) {
 static void calculate() {
   int sumZen = 0, sumRev = 0, availCount = 0;
   bool anyDischargingNow = false;
-  bool seenIp[NDEV] = {false, false, false};
+  bool seenIp[NDEV];
+  for (int i = 0; i < NDEV; i++) seenIp[i] = false;
   for (int i = 0; i < NDEV; i++) {
     DevState& st = g_s[i]; DevCfg& c = g_dev[i];
     if (!st.available) continue;
@@ -1041,8 +1093,9 @@ static void calculate() {
   bool anyReverse = false;
   for (int i = 0; i < NDEV; i++) if (g_dev[i].reverse) anyReverse = true;
 
-  int g[NDEV] = {0, 0, 0};
-  bool bypass[NDEV] = {false, false, false};
+  int g[NDEV];
+  bool bypass[NDEV];
+  for (int i = 0; i < NDEV; i++) { g[i] = 0; bypass[i] = false; }
   if (anyReverse) {
     bool e = (sumRev < 0);
     if (d < 0 && (e || ((!anyDischargingNow || fixed) && d <= -g_reverseStartupPower))) {
@@ -1081,8 +1134,33 @@ static void calculate() {
   applyOutputs(C);
 }
 
+// Auto-Stop: manuelles Laden beenden, wenn das Geraet voll meldet (socLimit == 1)
+static void checkAutoStop() {
+  for (int i = 0; i < NDEV; i++) {
+    if (!isManualActive(i)) continue;
+    DevState& s = g_s[i];
+    if (!s.available || s.socLimit != 1) continue;
+    DevCfg& c = g_dev[i];
+    bool preDis = g_manPreDis[i];
+    bool preRev = g_manPreRev[i];
+    c.inputLimit = 0;
+    c.dischargeAllowed = preDis;
+    c.reverse = preRev;
+    char k[40];
+    snprintf(k, sizeof(k), "zdmc_dev%d_inputLimit", i);       kvsDoc[k] = 0;
+    snprintf(k, sizeof(k), "zdmc_dev%d_dischargeAllowed", i); kvsDoc[k] = preDis ? 1 : 0;
+    snprintf(k, sizeof(k), "zdmc_dev%d_reverse", i);          kvsDoc[k] = preRev ? 1 : 0;
+    kvsSave();
+    g_manActive[i] = false;
+    logLine(String("Auto-Stop: ") + c.label + " meldet voll (socLimit=1) - manuelles Laden beendet, zurueck in die Regelung");
+    notifyMsg(String("\u2705 ") + c.label + ": manuelles Laden beendet (voll), zurueck in der Regelung");
+    // Geraet aus dem manuellen Input nehmen
+    sendProps(i, String("{\"acMode\":1,\"outputLimit\":0,\"inputLimit\":0,\"smartMode\":1}"));
+    s.acMode = 1; s.outputLimit = 0; s.smartMode = 1;
+  }
+}
+
 // ---------------------------------------------------------------- Zyklus
-static unsigned long g_lastCycle = 0;
 static unsigned long g_lastWd = 0;
 static void runCycle() {
   if (g_idleSkipEnabled && g_idleSkipRemaining > 0) {
@@ -1095,6 +1173,7 @@ static void runCycle() {
   g_idleSkipActiveThisCycle = false;
   for (int i = 0; i < NDEV; i++) g_s[i].available = false;
   for (int i = 0; i < NDEV; i++) { bool ok = readDevice(i); wdCheckHub(i, ok); }
+  checkAutoStop();
   readGridPower();
   calculate();
   if (!g_socSyncDone) { g_socSyncDone = true; syncSocLimitsAll(); }
@@ -1121,7 +1200,7 @@ static String buildStatus() {
     h["id"] = i; h["soc"] = s.soc; h["power"] = s.zenPower; h["acMode"] = s.acMode;
     h["socLimit"] = s.socLimit; h["gridReverse"] = s.gridReverse; h["pv"] = s.solarIn;
     int mv = 0;
-    for (int p = 0; p < 4; p++) if (w.packMinVol[p] > 0 && (mv == 0 || w.packMinVol[p] < mv)) mv = w.packMinVol[p];
+    for (int p = 0; p < MAX_PACKS; p++) if (w.packMinVol[p] > 0 && (mv == 0 || w.packMinVol[p] < mv)) mv = w.packMinVol[p];
     h["minVol"] = mv; h["online"] = s.available; h["home"] = s.home; h["gridIn"] = s.gridIn;
     h["packIn"] = s.packIn; h["packOut"] = s.packOut;
     h["socSet"] = s.socSet / 10;          // Gerät: 1000 -> 100 %
@@ -1130,7 +1209,7 @@ static String buildStatus() {
     h["gridOffModeHw"] = s.gridOffModeHw; h["heatState"] = s.heatState;
     h["packTempLow"] = w.packTempLow; h["isError"] = s.isError;
     JsonArray pa = h["packs"].to<JsonArray>();
-    for (int p = 0; p < 4; p++) {
+    for (int p = 0; p < MAX_PACKS; p++) {
       if (w.packMinVol[p] <= 0) continue;
       JsonArray e = pa.add<JsonArray>();
       if (w.packTemp[p] > 0) e.add(w.packTemp[p]); else e.add(nullptr);
@@ -1164,7 +1243,7 @@ static String buildConfig() {
     o["maxOutput"] = g_dev[i].maxOutput; o["maxInputPower"] = g_dev[i].maxInputPower;
     o["inputLimit"] = g_dev[i].inputLimit; o["dischargeAllowed"] = g_dev[i].dischargeAllowed;
     o["reverse"] = g_dev[i].reverse; o["watch"] = true;
-    o["gridOffMode"] = nullptr; o["lastFull"] = 0;
+    o["gridOffMode"] = nullptr; o["lastFull"] = g_wdS[i].lastFull;
   }
   String out; serializeJson(d, out); return out;
 }
@@ -1210,10 +1289,20 @@ static void h_kvs() {
   if (n) {
     kvsSave();
     applyKvsOverrides();
-    // Wie der Watchdog: geänderte Werte ans Gerät syncen
+    // Nur Geraete syncen, deren zdmc_dev<i>_*-Keys sich geaendert haben (nicht alle).
+    bool devChanged[NDEV];
+    for (int i = 0; i < NDEV; i++) devChanged[i] = false;
+    for (JsonPair kv : in.as<JsonObject>()) {
+      const char* kk = kv.key().c_str();
+      if (strncmp(kk, "zdmc_dev", 8) != 0) continue;
+      int idx = atoi(kk + 8);
+      if (idx >= 0 && idx < NDEV) devChanged[idx] = true;
+    }
     for (int i = 0; i < NDEV; i++) {
+      if (!devChanged[i]) continue;
       syncSocLimitsDevice(i);
-      if (g_dev[i].inputLimit > 0) syncInputLimitDevice(i);
+      // manuelles Laden nur, wenn Entladen UND Laden vom Netz aus sind (wie isManualActive)
+      if (isManualActive(i)) syncInputLimitDevice(i);
       else syncPropDevice(i, "gridOffMode");
     }
   }
@@ -1310,5 +1399,7 @@ void loop() {
   if (millis() - g_lastCycle >= (unsigned long)g_interval) {
     g_lastCycle = millis();
     runCycle();
+  } else {
+    notifyPump();            // Meldungen nur zwischen den Zyklen senden
   }
 }
