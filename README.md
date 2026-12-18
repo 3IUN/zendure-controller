@@ -22,8 +22,7 @@ installieren):
 | Windows (Node.js) | [`windows/`](windows/README.md) | Windows, Node.js + PowerShell |
 | Termux (Node.js + Python-Suite) | [`termux/`](termux/README.md) | Android/Termux |
 
-**Fertige ZIP-Pakete:** je Variante ein eigenes Release mit allen Dateien
-(selbstständig, ohne Querverweise auf andere Ordner) →
+**Fertige ZIP-Pakete:** je Variante ein eigenes Release mit allen Dateien →
 [Releases](https://github.com/3IUN/zendure-controller/releases)
 
 Alle Varianten stellen die **Surfer-Dashboard/Proxy-kompatiblen Endpunkte**
