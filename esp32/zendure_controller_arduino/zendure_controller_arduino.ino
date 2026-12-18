@@ -607,6 +607,8 @@ static void resolveStandbySmartMode(Plan& p, int idx) {
 }
 
 // applyOutputs — im DRY-RUN: nur planen + loggen, NIE schreiben
+// sonst: Plan an das Gerät schreiben (POST properties/write), aber nur wenn
+// sich acMode/outputLimit/smartMode außerhalb der Hysterese geändert haben.
 static void applyOutputs(const int targets[]) {
   for (int i = 0; i < NDEV; i++) {
     DevState& st = g_s[i]; DevCfg& c = g_dev[i];
@@ -623,14 +625,34 @@ static void applyOutputs(const int targets[]) {
                   + " | socL " + st.socLimit + " | gridR " + (st.gridReverse < 0 ? String("n/a") : String(st.gridReverse))
                   + " | Ist " + st.zenPower + " W | Soll " + targets[i] + " W"
                   + " | acMode " + p.acMode + " (" + (p.acMode == 2 ? "Export" : "Import/Idle") + ")"
-                  + (p.outputLimit == 0 && p.inputLimit == 0 ? " [Standby]" : "")
-                  + " [DRYRUN - wird nicht geschrieben]";
-    logLine(line);
-    // Realrichtung/dryRun-State wie im Shelly-DryRun nachführen (ohne Schreiben)
-    st.realDirection = p.acMode;
-    st.acMode = p.acMode;
-    st.outputLimit = signedPow;
-    st.smartMode = p.smartMode;
+                  + (p.outputLimit == 0 && p.inputLimit == 0 ? " [Standby]" : "");
+    if (FORCE_DRY_RUN) {
+      logLine(line + " [DRYRUN - wird nicht geschrieben]");
+      // Realrichtung/dryRun-State wie im Shelly-DryRun nachführen (ohne Schreiben)
+      st.realDirection = p.acMode;
+      st.acMode = p.acMode;
+      st.outputLimit = signedPow;
+      st.smartMode = p.smartMode;
+      continue;
+    }
+    // Echter Betrieb: Hysterese-/Richtungswechsel-Filter wie in controller.js
+    bool needWrite = !(st.outputLimit != -1 && abs(signedPow - st.outputLimit) < g_hysteresis
+                       && st.acMode == p.acMode && st.smartMode == p.smartMode);
+    if (!st.available) { logLine(line + " [nicht erreichbar - kein Schreiben]"); continue; }
+    if (!needWrite) continue;
+    String props = String("{\"acMode\":") + p.acMode
+                 + ",\"outputLimit\":" + p.outputLimit
+                 + ",\"inputLimit\":" + p.inputLimit
+                 + ",\"smartMode\":" + p.smartMode + "}";
+    if (sendProps(i, props)) {
+      st.realDirection = p.acMode;
+      st.acMode = p.acMode;
+      st.outputLimit = signedPow;
+      st.smartMode = p.smartMode;
+      logLine(line + " -> gesetzt");
+    } else {
+      logLine(line + " -> Schreiben fehlgeschlagen");
+    }
   }
 }
 

@@ -14,7 +14,8 @@ und ist kompatibel mit dem Surfer-Dashboard/Proxy.
 - rechnet die Regelung (Setpoint, Hysterese, Dämpfung/Jump, Single/Spread,
   Sticky-Device, Water-Fill, Bypass-Korrektur, Richtungs-Cooldown,
   Standby-smartMode, Idle-Skip, KVS-Overrides)
-- **Dry-Run**: schreibt nie ans Gerät (nur `[DRYRUN]`-Log)
+- **Dry-Run** (Standard): schreibt nie ans Gerät (nur `[DRYRUN]`-Log);
+  mit `FORCE_DRY_RUN = false` schreibt der Regler echt (s. „Dry-Run“)
 - **SoC-Sync**: schreibt `socSet` (maxSoc) und `minSoc` an die Geräte, hält
   `gridReverse` dynamisch (alle voll → 2, wieder Luft → 1) und synct
   minSoc/gridOffMode/inputLimit nach KVS-Änderungen
@@ -31,7 +32,11 @@ Ausschalten: im Sketch
 static const bool FORCE_DRY_RUN = true;   // -> false
 ```
 
-auf `false` setzen, neu bauen und flashen (`ota_update.sh <IP>`).
+auf `false` setzen, neu bauen und flashen (`ota_update.sh <IP>`). Dann schreibt
+`applyOutputs()` pro Gerät `acMode`, `outputLimit`, `inputLimit`, `smartMode`
+über `sendProps()` → `POST http://<ip>/properties/write` — aber nur, wenn der neue
+Sollwert außerhalb der Hysterese liegt bzw. sich `acMode`/`smartMode` geändert
+haben (wie in `controller.js`).
 
 **Wichtig:** Nur **eine** Regelung scharf haben — wenn noch eine andere Regelung
 läuft (z. B. Pi-Variante, HEMS, Shelly-Controller, …), diese vorher stoppen.
