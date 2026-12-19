@@ -94,6 +94,27 @@ Alle Beispiel-Konfigurationen enthalten **Platzhalter** (`<SOLARFLOW-1-IP>`,
 - **Multi-Configurator** — beim ESP nicht vorhanden (kein JS-Script)
 - **Surfers Auto-Updater** (JS von GitHub) — beim ESP nicht nutzbar → `ota_update.sh` (Pi-Variante: siehe oben)
 
+## Sicherheit (optional)
+
+Die Node-Varianten sind standardmaessig offen wie bisher (Surfer-Suite kompatibel).
+Optional per Umgebungsvariable (z. B. in `/etc/zendure-controller-pi.env`):
+
+- `ZDMC_RPC_TOKEN=<token>` — dann verlangen `POST /rpc` und `kvs_set_api` den Token
+  (`Authorization: Bearer <token>`, `X-ZDMC-Token: <token>` oder `?token=<token>`).
+- `ZDMC_ALLOW_SCRIPT_UPLOAD=false` — sperrt `Script.PutCode` / `Script.Start`
+  (Configurator / Auto-Update brauchen das).
+- `ZDMC_BIND_HOST=127.0.0.1` — nur lokal lauschen (Standard `0.0.0.0`).
+- `ZDMC_LAT` / `ZDMC_LON` — Standort fuer Sonnenzeiten (Schedule-Emulation).
+
+ESP32 (Build-Optionen per `-D…`; `ota_update.sh` setzt sie aus der Umgebung):
+- `ZDMC_OTA_PASSWORD` — OTA-Passwort (Standard `zendure-ota`)
+- `ZDMC_KVS_TOKEN` (>= 16 Zeichen) — dann verlangt `kvs_set_api` den Token
+- `NOTIFY_CA_CERT` — optionaler PEM der CA fuer HTTPS-Benachrichtigungen (leer = wie bisher ohne Pruefung)
+- `kvs_set_api` prueft Keys (Allowlist `zdmc_*`) und Wertebereiche (z. B. minSoc 0..100, inputLimit 0..10000)
+
+Alle Pruefungen sind so gebaut, dass die Surfer-Suite ohne Anpassung weiter funktioniert
+(kein Token gesetzt = wie bisher).
+
 ## Lizenz
 
 MIT — siehe `LICENSE`.

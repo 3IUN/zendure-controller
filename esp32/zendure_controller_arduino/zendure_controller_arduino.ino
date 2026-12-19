@@ -35,6 +35,16 @@
 static const char* WIFI_SSID = "DEIN_WLAN";
 static const char* WIFI_PASS = "DEIN_WLAN_PASSWORT";
 
+// Build-Optionen (per -D... / compiler.cpp.extra_flags setzbar):
+//   ZDMC_OTA_PASSWORD  OTA-Passwort (Standard: zendure-ota)
+//   ZDMC_KVS_TOKEN     optional: >= 16 Zeichen -> kvs_set_api verlangt den Token
+#ifndef ZDMC_OTA_PASSWORD
+#define ZDMC_OTA_PASSWORD "zendure-ota"
+#endif
+#ifndef ZDMC_KVS_TOKEN
+#define ZDMC_KVS_TOKEN ""
+#endif
+
 // ---------------------------------------------------------------- Config
 struct DevCfg {
   const char* ip;
@@ -238,6 +248,8 @@ static const char* NOTIFY_TYP = "WHATSAPP";           // WHATSAPP | SIGNAL | WEB
 static const char* NOTIFY_PHONE = "<PHONE>";          // CallMeBot (WHATSAPP/SIGNAL)
 static const char* NOTIFY_APIKEY = "<APIKEY>";
 static const char* NOTIFY_WEBHOOK_URL = "http://<IP-ADRESSE>:8123/api/webhook/<deine-webhook-id>";
+// Optional: PEM der CA fuer HTTPS-Benachrichtigungen. Leer = wie bisher ohne Pruefung (setInsecure).
+static const char* NOTIFY_CA_CERT = "";
 static const int   NOTIFY_MAX_LEN = 900;
 static const int   NOTIFY_TIMEOUT_MS = 4000;
 static const int   NOTIFY_QUEUE_MAX = 8;
@@ -309,19 +321,31 @@ static int g_notifyQn = 0;
 static void notifySendNow(const String& msg) {
   String m = msg;
   if ((int)m.length() > NOTIFY_MAX_LEN) m = m.substring(0, NOTIFY_MAX_LEN - 15) + "...(gekuerzt)";
-  HTTPClient http;
-  http.setTimeout(NOTIFY_TIMEOUT_MS);
+  bool haveCa = String(NOTIFY_CA_CERT).length() > 0;
   if (String(NOTIFY_TYP) == "WEBHOOK") {
+    HTTPClient http;
+    http.setTimeout(NOTIFY_TIMEOUT_MS);
+    if (String(NOTIFY_WEBHOOK_URL).startsWith("https://")) {
+      WiFiClientSecure client;
+      if (haveCa) client.setCACert(NOTIFY_CA_CERT); else client.setInsecure();
+      if (!http.begin(client, NOTIFY_WEBHOOK_URL)) return;
+      http.addHeader("Content-Type", "application/json");
+      http.POST(String("{\"message\":\"") + jsonEscape(m) + "\"}");
+      http.end();
+      return;
+    }
     if (!http.begin(NOTIFY_WEBHOOK_URL)) return;
     http.addHeader("Content-Type", "application/json");
     http.POST(String("{\"message\":\"") + jsonEscape(m) + "\"}");
     http.end();
   } else {
     WiFiClientSecure client;
-    client.setInsecure();
+    if (haveCa) client.setCACert(NOTIFY_CA_CERT); else client.setInsecure();
     String url = String("https://api.callmebot.com/")
                + (String(NOTIFY_TYP) == "SIGNAL" ? "signal/send.php?phone=" : "whatsapp.php?phone=")
                + NOTIFY_PHONE + "&apikey=" + NOTIFY_APIKEY + "&text=" + urlEncodeSimple(m);
+    HTTPClient http;
+    http.setTimeout(NOTIFY_TIMEOUT_MS);
     if (!http.begin(client, url)) return;
     http.GET();
     http.end();
@@ -1253,6 +1277,15 @@ static void h_status() { addCors(); if (server.method() == HTTP_OPTIONS) { serve
 static void h_kvs() {
   addCors();
   if (server.method() == HTTP_OPTIONS) { server.send(204); return; }
+  // Optionaler Token-Schutz: nur aktiv, wenn ZDMC_KVS_TOKEN (>=16 Zeichen) gesetzt ist
+  String kvsToken = ZDMC_KVS_TOKEN;
+  if (kvsToken.length() >= 16) {
+    String supplied = server.header("Authorization");
+    if (supplied.startsWith("Bearer ")) supplied = supplied.substring(7);
+    if (!supplied.length() && server.hasArg("token")) supplied = server.arg("token");
+    if (!supplied.length() && server.hasHeader("X-ZDMC-Token")) supplied = server.header("X-ZDMC-Token");
+    if (supplied != kvsToken) { sendJson(401, "{\"success\":false,\"error\":\"unauthorized\"}"); return; }
+  }
   String data = server.arg("data");
   if (!data.length()) { sendJson(400, "{\"success\":false,\"error\":\"missing data param\"}"); return; }
   JsonDocument in;
@@ -1261,6 +1294,42 @@ static void h_kvs() {
   for (JsonPair kv : in.as<JsonObject>()) {
     const char* k = kv.key().c_str();
     if (strncmp(k, "zdmc_", 5) != 0) continue;
+    // Allowlist + nur Zahlen (kein String/Boolean/Objekt)
+    bool allowed = strcmp(k, "zdmc_setpoint") == 0 ||
+                   strcmp(k, "zdmc_dischargeFixed") == 0 ||
+                   strcmp(k, "zdmc_dischargeResetMargin") == 0;
+    int devIdx = -1;
+    if (strncmp(k, "zdmc_dev", 8) == 0) {
+      devIdx = atoi(k + 8);
+      const char* suffix = strrchr(k, '_');
+      allowed = devIdx >= 0 && devIdx < NDEV && suffix &&
+                (strcmp(suffix, "_dischargeAllowed") == 0 ||
+                 strcmp(suffix, "_reverse") == 0 ||
+                 strcmp(suffix, "_minSoc") == 0 ||
+                 strcmp(suffix, "_inputLimit") == 0 ||
+                 strcmp(suffix, "_gridOffMode") == 0 ||
+                 strcmp(suffix, "_lastFull") == 0);
+    }
+    if (!allowed) { sendJson(400, "{\"success\":false,\"error\":\"key nicht erlaubt\"}"); return; }
+    if (!kv.value().is<long>() && !kv.value().is<int>()) {
+      sendJson(400, "{\"success\":false,\"error\":\"ungueltiger Werttyp\"}"); return;
+    }
+    if (strcmp(k, "zdmc_setpoint") == 0) {
+      long v = kv.value().as<long>();
+      if (v < -10000 || v > 10000) { sendJson(400, "{\"success\":false,\"error\":\"setpoint ausserhalb -10000..10000\"}"); return; }
+    } else if (strncmp(k, "zdmc_dev", 8) == 0 && strstr(k, "_dischargeAllowed") != nullptr) {
+      long v = kv.value().as<long>();
+      if (v != 0 && v != 1) { sendJson(400, "{\"success\":false,\"error\":\"dischargeAllowed muss 0 oder 1 sein\"}"); return; }
+    } else if (strncmp(k, "zdmc_dev", 8) == 0 && strstr(k, "_reverse") != nullptr) {
+      long v = kv.value().as<long>();
+      if (v != 0 && v != 1) { sendJson(400, "{\"success\":false,\"error\":\"reverse muss 0 oder 1 sein\"}"); return; }
+    } else if (strncmp(k, "zdmc_dev", 8) == 0 && strstr(k, "_minSoc") != nullptr) {
+      long v = kv.value().as<long>();
+      if (v < 0 || v > 100) { sendJson(400, "{\"success\":false,\"error\":\"minSoc muss 0..100 sein\"}"); return; }
+    } else if (strncmp(k, "zdmc_dev", 8) == 0 && strstr(k, "_inputLimit") != nullptr) {
+      long v = kv.value().as<long>();
+      if (v < 0 || v > 10000) { sendJson(400, "{\"success\":false,\"error\":\"inputLimit muss 0..10000 sein\"}"); return; }
+    }
     if (strcmp(k, "zdmc_dischargeFixed") == 0) {
       long v = kv.value().as<long>();
       if (v != 0 && v < g_dischargeStartupPower) {
@@ -1289,6 +1358,12 @@ static void h_kvs() {
   if (n) {
     kvsSave();
     applyKvsOverrides();
+    // lastFull kam per API -> RAM-Stand (Watchdog) nachziehen
+    bool lastFullChanged = false;
+    for (JsonPair kv : in.as<JsonObject>()) {
+      if (strstr(kv.key().c_str(), "_lastFull") != nullptr) { lastFullChanged = true; break; }
+    }
+    if (lastFullChanged) wdLoadLastFull();
     // Nur Geraete syncen, deren zdmc_dev<i>_*-Keys sich geaendert haben (nicht alle).
     bool devChanged[NDEV];
     for (int i = 0; i < NDEV; i++) devChanged[i] = false;
@@ -1376,7 +1451,7 @@ void setup() {
 
   // ---- OTA (WLAN-Update): Pi baut den Sketch und schickt das .bin per espota
   ArduinoOTA.setHostname("zendure-controller");
-  ArduinoOTA.setPassword("zendure-ota");
+  ArduinoOTA.setPassword(ZDMC_OTA_PASSWORD);
   ArduinoOTA.onStart([]() { logLine("OTA: Update startet"); });
   ArduinoOTA.onEnd([]() { logLine("OTA: fertig"); });
   ArduinoOTA.onError([](ota_error_t e) { logLine(String("OTA-Fehler: ") + (int)e); });

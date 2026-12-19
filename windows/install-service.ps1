@@ -2,7 +2,7 @@
 #   Admin-PowerShell:  .\install-service.ps1            (Port 8080)
 #                      .\install-service.ps1 -Port 80
 #   Entfernen:         nssm stop ZendureController ; nssm remove ZendureController confirm
-param([int]$Port = 8080, [string]$Name = "ZendureController")
+param([int]$Port = 8080, [string]$Name = "ZendureController", [string]$BindHost = "0.0.0.0", [string]$RpcToken = "")
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
@@ -28,7 +28,7 @@ if (-not (Get-Command nssm -ErrorAction SilentlyContinue)) {
 $node = (Get-Command node).Source
 & nssm install $Name "$node" "main.js"
 & nssm set $Name AppDirectory "$root"
-& nssm set $Name AppEnvironmentExtra "ZDMC_PORT=$Port"
+& nssm set $Name AppEnvironmentExtra "ZDMC_PORT=$Port ZDMC_BIND_HOST=$BindHost ZDMC_RPC_TOKEN=$RpcToken"
 & nssm set $Name Start SERVICE_AUTO_START
 & nssm start $Name
 

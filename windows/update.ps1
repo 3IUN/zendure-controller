@@ -23,7 +23,15 @@ foreach ($k in $files.Keys) {
   $out = Join-Path "src" $files[$k]
   $ver = $e.version
   $url = $e.url
-  $want = ([string]$e.codeHash) -replace '^sha256:', ''
+  $want = (([string]$e.codeHash) -replace '^sha256:', '').ToLowerInvariant()
+  if (-not $want -or $want -notmatch '^[A-Fa-f0-9]{64}$') {
+    Write-Host "  keine gueltige SHA256-Pruefsumme im Manifest - Update zurueckgehalten"
+    continue
+  }
+  if ($url -notmatch '^https://raw\.githubusercontent\.com/') {
+    Write-Host "  unerlaubte Download-Domain - Update zurueckgehalten"
+    continue
+  }''
 
   Write-Host "$k -> $out (Version $ver)"
   if (-not $url) { Write-Host "  keine URL - uebersprungen"; continue }
@@ -36,7 +44,7 @@ foreach ($k in $files.Keys) {
     continue
   }
 
-  $have = (& python (Join-Path $PSScriptRoot "codehash.py") $tmp).Trim()
+  $have = ((& python (Join-Path $PSScriptRoot "codehash.py") $tmp).Trim()).ToLowerInvariant()
   if ($want -and ($have -ne $want)) {
     Write-Host "  Pruefsumme stimmt nicht - Update zurueckgehalten"
     Remove-Item $tmp -Force -ErrorAction SilentlyContinue

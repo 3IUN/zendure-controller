@@ -43,13 +43,21 @@ for typ in "${!FILES[@]}"; do
   ent=$(echo "$MAN" | python3 -c "import sys,json; d=json.load(sys.stdin); print(json.dumps(d.get('scripts',{}).get('$typ',{})))")
   url=$(echo "$ent" | python3 -c "import sys,json;print(json.load(sys.stdin).get('url',''))")
   ver=$(echo "$ent" | python3 -c "import sys,json;print(json.load(sys.stdin).get('version','?'))")
-  want=$(echo "$ent" | python3 -c "import sys,json;print(json.load(sys.stdin).get('codeHash','').split(':')[-1])")
+  want=$(echo "$ent" | python3 -c "import sys,json;print(json.load(sys.stdin).get('codeHash','').split(':')[-1].lower())")
+  if [ -z "$want" ] || [[ "$want" =~ [^a-f0-9] ]] || [ ${#want} -ne 64 ]; then
+    echo "    ⚠️  keine gueltige SHA256-Pruefsumme im Manifest - Update zurueckgehalten"
+    continue
+  fi
+  case "$url" in
+    https://raw.githubusercontent.com/*) ;;
+    *) echo "    ⚠️  unerlaubte Download-Domain - Update zurueckgehalten"; continue ;;
+  esac
   out="$SRC/${FILES[$typ]}"
   echo "  $typ → $out (Version $ver)"
   [ -z "$url" ] && { echo "    ⚠️  keine URL - uebersprungen"; continue; }
   tmp="$out.tmp"
   curl -fsSL --max-time 60 -o "$tmp" "$url" || { echo "    ⚠️  Download fehlgeschlagen - uebersprungen"; continue; }
-  have=$(python3 "$(dirname "$0")/codehash.py" "$tmp" 2>/dev/null)
+  have=$(python3 "$(dirname "$0")/codehash.py" "$tmp" 2>/dev/null | tr '[:upper:]' '[:lower:]')
   if [ -n "$want" ] && [ "$have" != "$want" ]; then
     echo "    ⚠️  Pruefsumme stimmt nicht - Update zurueckgehalten ($out)"
     rm -f "$tmp"; continue
