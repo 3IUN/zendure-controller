@@ -24,7 +24,7 @@ NODE=$(command -v node)
 # Controller + Watchdog (Node)
 if [ -n "$NODE" ] && [ -f "$CTRL_DIR/main.js" ]; then
   tmux has-session -t ctrl 2>/dev/null || \
-    tmux new -d -s ctrl "bash -c 'cd $CTRL_DIR && ZDMC_PORT=$PORT node main.js; exec bash'"
+    tmux new -d -s ctrl "bash -c 'cd $CTRL_DIR && ZDMC_PORT=$PORT ZDMC_RPC_TOKEN=\${ZDMC_RPC_TOKEN:-} ZDMC_BIND_HOST=\${ZDMC_BIND_HOST:-127.0.0.1} node main.js; exec bash'"
 else
   echo "ctrl übersprungen (node oder $CTRL_DIR/main.js fehlt)"
 fi

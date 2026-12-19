@@ -9,6 +9,7 @@ User=sun
 WorkingDirectory=/opt/zendure-controller-pi
 ExecStart=/usr/bin/env node main.js
 Environment=ZDMC_PORT=80
+EnvironmentFile=-/etc/zendure-controller-pi.env
 # Port 80 ohne root binden können
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 Restart=always

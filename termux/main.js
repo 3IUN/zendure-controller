@@ -8,6 +8,7 @@
 const fs = require("fs");
 const path = require("path");
 const http = require("http");
+const crypto = require("crypto");
 
 // Ein Fehler in einem Script (z. B. Timer-Callback) darf den Dienst NICHT killen.
 process.on("uncaughtException", function(err){
@@ -116,9 +117,27 @@ function loadScripts(){
 
 // ---------- HTTP-Server ----------
 const PORT = parseInt(process.env.ZDMC_PORT||"80",10);
+const RPC_TOKEN = String(process.env.ZDMC_RPC_TOKEN || "").trim();
+const RPC_UPLOADS_ALLOWED = String(process.env.ZDMC_ALLOW_SCRIPT_UPLOAD || "").toLowerCase() === "true";
 // Standort fuer Sonnenzeit im Zeitplan (Sys.GetConfig.location): ZDMC_LAT / ZDMC_LON
 const LOCATION = { lat: parseFloat(process.env.ZDMC_LAT||"0"), lon: parseFloat(process.env.ZDMC_LON||"0") };
 function jsonHeaders(){ return [["Content-Type","application/json"],["Access-Control-Allow-Origin","*"]]; }
+
+function safeTokenMatch(actual){
+  if(!RPC_TOKEN || !actual) return false;
+  const a=Buffer.from(String(actual)); const b=Buffer.from(RPC_TOKEN);
+  return a.length===b.length && crypto.timingSafeEqual(a,b);
+}
+function authorized(req, body){
+  const auth=String(req.headers["authorization"]||"");
+  const bearer=auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  let queryToken="";
+  if(req && req.url){ queryToken=new URL(req.url,"http://localhost").searchParams.get("token")||""; }
+  return safeTokenMatch(bearer) || safeTokenMatch(req.headers["x-zdmc-token"]) ||
+         safeTokenMatch(queryToken) || safeTokenMatch(body && body.auth) ||
+         safeTokenMatch(body && body.params && (body.params.token || body.params.auth));
+}
+function rpcForbidden(t){ t.code=401; t.headers=jsonHeaders(); t.body=JSON.stringify({error:"unauthorized"}); t.send(); }
 
 // ---------- Virtuelle Script-API (für den Multi-Configurator) ----------
 // Der Configurator spricht Shelly-RPC: POST /rpc  {"id":1,"method":"Script.List","params":{...}}
@@ -266,8 +285,12 @@ function handle(req, res){
     req.on("end", () => {
       let j; 
       try { j = JSON.parse(body || "{}"); } catch(e){ t.code=400; t.headers=jsonHeaders(); t.body=JSON.stringify({error:"invalid json"}); t.send(); return; }
+      if(!authorized(req,j)){ rpcForbidden(t); return; }
       const rid = (j.id !== undefined ? j.id : 1);
       try {
+        if((String(j.method||"").startsWith("Script.PutCode") || String(j.method||"")==="Script.Start") && !RPC_UPLOADS_ALLOWED){
+          throw new Error("script upload disabled");
+        }
         const result = scriptApi(String(j.method || ""), j.params || {});
         t.code=200; t.headers=jsonHeaders(); t.body=JSON.stringify({ id: rid, result: result }); t.send();
       } catch(err){
@@ -282,6 +305,7 @@ function handle(req, res){
   if(rpcMethod==="Sys.GetConfig"){ t.code=200; t.headers=jsonHeaders(); t.body=JSON.stringify({location:LOCATION}); t.send(); return; } // Standort aus ZDMC_LAT/ZDMC_LON (für Sonnenzeit im Zeitplan)
   if(rpcMethod==="Shelly.GetStatus"){ t.code=200; t.headers=jsonHeaders(); t.body=JSON.stringify({em:null,emdata:{total_act_power:0},switch:{apower:0},apower:0}); t.send(); return; }
   if(rpcMethod && rpcMethod.indexOf("Script.")===0){
+    if(!authorized(req,null)){ rpcForbidden(t); return; }
     t.code=200; t.headers=jsonHeaders();
     if(rpcMethod==="Script.GetStatus"||rpcMethod==="Script.GetConfig") t.body=JSON.stringify({id:0,running:true,enable:true});
     else if(rpcMethod==="Script.List") t.body=JSON.stringify({scripts:[{id:1,name:"zendash_api_src"}]});
@@ -293,6 +317,10 @@ function handle(req, res){
   // registrierter Endpoint (config_api/status_api/kvs_set_api vom Watchdog)
   const hdl = HTTPServer._eps[seg];
   if(!hdl){ t.code=404; t.body=JSON.stringify({error:"unknown endpoint",path:pathP}); t.send(); return; }
+  if(seg==="kvs_set_api"){
+    const qs=new URLSearchParams(query);
+    if(!authorized(req,{auth:qs.get("token")})){ rpcForbidden(t); return; }
+  }
   try {
     // Senden NUR über t.send() (alle 3 Watchdog-Endpoints rufen es auf): so wird
     // auch die asynchrone config_api-Antwort (wartet auf KVS) korrekt ausgeliefert.
@@ -308,7 +336,9 @@ function handle(req, res){
 // ---------- Start ----------
 loadScripts();
 console.log("[main] HTTP-Dienst bereit auf Port "+PORT+" (config_api/status_api/kvs_set_api + /rpc/* + /status)");
-http.createServer(handle).listen(PORT, "0.0.0.0");
+const BIND_HOST=String(process.env.ZDMC_BIND_HOST||"127.0.0.1");
+http.createServer(handle).listen(PORT, BIND_HOST);
+if(!RPC_TOKEN) console.warn("[main] WARNUNG: ZDMC_RPC_TOKEN ist leer - alle RPC-/KVS-Schreibzugriffe werden blockiert");
 
 process.on("SIGTERM", ()=>{ console.log("[main] beendet"); process.exit(0); });
 process.on("SIGINT", ()=>{ console.log("[main] beendet"); process.exit(0); });

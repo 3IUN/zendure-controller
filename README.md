@@ -94,6 +94,25 @@ Alle Beispiel-Konfigurationen enthalten **Platzhalter** (`<SOLARFLOW-1-IP>`,
 - **Multi-Configurator** — beim ESP nicht vorhanden (kein JS-Script)
 - **Surfers Auto-Updater** (JS von GitHub) — beim ESP nicht nutzbar → `ota_update.sh` (Pi-Variante: siehe oben)
 
+## Sicherheitskonfiguration
+
+Für alle Node-Varianten muss `ZDMC_RPC_TOKEN` gesetzt sein. Schreibzugriffe auf
+`/rpc` und `kvs_set_api` benötigen dann `Authorization: Bearer <token>` oder
+`X-ZDMC-Token: <token>`. Der Dienst bindet standardmäßig nur auf `127.0.0.1`;
+für LAN-Zugriff ausdrücklich `ZDMC_BIND_HOST=0.0.0.0` setzen.
+
+Script-Uploads bleiben standardmäßig deaktiviert. Nur wenn der Configurator
+Upload-Funktionen braucht, zusätzlich `ZDMC_ALLOW_SCRIPT_UPLOAD=true` setzen.
+
+Beim ESP32 müssen OTA und KVS separat abgesichert werden:
+
+- OTA: `ZDMC_OTA_PASSWORD` beim Aufruf von `ota_update.sh` mit mindestens
+  16 Zeichen setzen.
+- KVS: `ZDMC_KVS_TOKEN` per Build-Macro setzen oder an alle KVS-Schreibaufrufe
+  als `Authorization: Bearer <token>`/`token=<token>` übergeben.
+- Benachrichtigungen: HTTPS wird nur mit einem konfigurierten
+  `NOTIFY_CA_CERT`-PEM gesendet.
+
 ## Lizenz
 
 MIT — siehe `LICENSE`.
