@@ -132,8 +132,13 @@ struct DevState {
   int realDirection = -1;   // -1 unbekannt, sonst acMode
   bool maxSocLogged = false;
   bool minSocUnread = false;
+  // Geraete ohne Akku (reine Wechselrichter) melden kein electricLevel -> nicht als offline werten
+  bool hasLevel = false;          // electricLevel wurde mindestens einmal gemeldet (Akku-Geraet)
+  bool batteryless = false;       // dauerhaft ohne electricLevel -> als Wechselrichter behandeln
+  unsigned long noLevelSince = 0; // Beginn der Reports ohne electricLevel
   char sn[24] = "";
 };
+static const unsigned long BATTERYLESS_AFTER_MS = 150000UL;   // so lange ohne electricLevel, bevor "kein Akku" gilt
 static DevState g_s[NDEV];
 struct Plan { int acMode; int outputLimit; int inputLimit; int smartMode; };
 
@@ -712,10 +717,19 @@ static bool readDevice(int idx) {
   if (sn && sn[0]) { strncpy(s.sn, sn, sizeof(s.sn) - 1); s.sn[sizeof(s.sn) - 1] = 0; }
 
   JsonObject p = d["properties"];
-  // Ohne electricLevel ist der Report unvollstaendig - nicht als SoC 0 % werten (sonst Fehlregelung)
-  if (p.isNull() || p["electricLevel"].isNull()) { s.available = false; return false; }
-  s.soc        = p["electricLevel"] | 0;
-  s.socLimit   = p["socLimit"] | 0;
+  if (p.isNull()) { s.available = false; return false; }   // kein properties-Objekt = ungueltiger Report
+  if (!p["electricLevel"].isNull()) {
+    s.soc = p["electricLevel"] | 0; s.hasLevel = true; s.noLevelSince = 0; s.batteryless = false;
+  } else if (!s.hasLevel) {
+    // Nie ein electricLevel gesehen: Geraet ohne Akku (reiner Wechselrichter). Bleibt erreichbar;
+    // nach BATTERYLESS_AFTER_MS gilt es als "voll" (SoC 100 %, socLimit 1): kein Laden, Einspeisung/Durchleitung moeglich.
+    if (!s.noLevelSince) s.noLevelSince = millis();
+    if (!s.batteryless && millis() - s.noLevelSince >= BATTERYLESS_AFTER_MS) {
+      s.batteryless = true; logLine(String("  ") + c.label + ": kein electricLevel - als Geraet ohne Akku (Wechselrichter) behandelt");
+    }
+    s.soc = s.batteryless ? 100 : 0;
+  }   // sonst: Akku-Geraet mit Teil-Report -> letzten SoC behalten
+  s.socLimit   = (p["socLimit"].isNull() && s.batteryless) ? 1 : (p["socLimit"] | 0);
   s.socStatus  = p["socStatus"] | 0;
   s.gridReverse = p["gridReverse"] | 0;
   s.acMode     = p["acMode"] | 0;
