@@ -115,6 +115,13 @@ ESP32 (Build-Optionen per `-D…`; `ota_update.sh` setzt sie aus der Umgebung):
 Alle Pruefungen sind so gebaut, dass die Surfer-Suite ohne Anpassung weiter funktioniert
 (kein Token gesetzt = wie bisher).
 
+## Geräte ohne Akku (reine Wechselrichter)
+
+Surfers Controller braucht im Report ein `electricLevel`. Meldet ein Gerät nie eines (oder `packNum: 0`),
+ergänzt der Node-Shim (Pi/Termux/Windows) `electricLevel: 100` und `socLimit: 1` ("voll": kein Laden, Einspeisen
+möglich), damit das Gerät nicht als gestört/offline gilt. Die Erkennung dauert ca. 150 s (`ZDMC_BATTERYLESS_AFTER_MS`);
+Akku-Geräte mit kurzem Teil-Report bleiben unverändert. Der ESP32-Sketch verhält sich genauso.
+
 ## Tests
 
 ```bash

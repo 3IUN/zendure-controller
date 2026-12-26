@@ -61,6 +61,37 @@ const Timer = {
 // ---------------- Script ----------------
 const Script = { id: 0 };
 
+// ---------------- Geraete ohne Akku (reine Wechselrichter) ----------------
+// Surfers Controller wertet einen Report ohne "electricLevel" als Parse-Fehler -> das Geraet
+// wuerde dauerhaft als gestoert/offline gelten. Meldet ein Geraet nie ein electricLevel (oder
+// packNum 0), ergaenzen wir im Report electricLevel 100 und socLimit 1 ("voll": kein Laden,
+// Entladen/Einspeisen bleibt moeglich). Textuell eingefuegt, weil Surfers Parser per
+// Zeichenposition sucht. Akku-Geraete mit kurzem Teil-Report bleiben unveraendert.
+const BATTERYLESS_AFTER_MS = parseInt(process.env.ZDMC_BATTERYLESS_AFTER_MS || "150000", 10);
+const BAT_STATE = {};   // host -> { first: ts, levelSeen: bool }
+function batterylessFix(u, body, code){
+  try {
+    if (code !== 200 || typeof body !== "string" || !/\/properties\/report$/.test(u.pathname)) return body;
+    // Schluessel = Host + Pfad: Add-on-Geraete teilen sich 127.0.0.1:8090 und unterscheiden sich nur im Pfad (/<name>/properties/report)
+    const key = u.host + u.pathname;
+    const st = BAT_STATE[key] || (BAT_STATE[key] = { first: 0, levelSeen: false });
+    if (body.indexOf('"electricLevel"') >= 0) { st.levelSeen = true; return body; }
+    if (st.levelSeen) return body;                       // Akku-Geraet, nur Teil-Report
+    const pm = /"properties"\s*:\s*\{/.exec(body);
+    if (!pm) return body;
+    const now = Date.now();
+    if (!st.first) st.first = now;
+    const noPack = /"packNum"\s*:\s*0\b/.test(body);
+    if (!noPack && now - st.first < BATTERYLESS_AFTER_MS) return body;   // Erkennung laeuft noch
+    const at = pm.index + pm[0].length;
+    const rest = body.slice(at).replace(/^\s+/, "");
+    let add = '"electricLevel":100';
+    if (body.indexOf('"socLimit"') < 0) add += ',"socLimit":1';
+    if (!st.logged) { st.logged = true; console.log("[shim] " + key + ": kein electricLevel - als Geraet ohne Akku (Wechselrichter) behandelt"); }
+    return body.slice(0, at) + add + (rest[0] === "}" ? "" : ",") + body.slice(at);
+  } catch (e) { return body; }
+}
+
 // ---------------- HTTP-Client (Shelly.call HTTP.Request/GET) ----------------
 function httpPerform(method, url, headers, body, timeout, cb){
   if(typeof cb !== "function") cb = function(){};
@@ -80,7 +111,7 @@ function httpPerform(method, url, headers, body, timeout, cb){
     if(done) return;
     let data="";
     res.on("data", d => data+=d);
-    res.on("end", ()=>{ if(done) return; done=true; clearTimeout(timer); cb({code:res.statusCode, body:data},0,""); });
+    res.on("end", ()=>{ if(done) return; done=true; clearTimeout(timer); cb({code:res.statusCode, body:(opt.method==="GET" ? batterylessFix(u, data, res.statusCode) : data)},0,""); });
     res.on("error", e=>fail(-104,"net:"+e));
   });
   req.on("error", e=>fail(-104,"net:"+e));
