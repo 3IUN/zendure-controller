@@ -115,6 +115,16 @@ ESP32 (Build-Optionen per `-D…`; `ota_update.sh` setzt sie aus der Umgebung):
 Alle Pruefungen sind so gebaut, dass die Surfer-Suite ohne Anpassung weiter funktioniert
 (kein Token gesetzt = wie bisher).
 
+## Tests
+
+```bash
+./tests/check_all.sh                 # Syntax, identische Kopien pi/termux/windows, Node-Tests (ohne Hardware)
+esp32/tests/compile_matrix.sh        # ESP32-Sketch: NDEV=1/2/3 (S3) + C3 (braucht arduino-cli)
+```
+
+`pi/`, `termux/` und `windows/` teilen sich `main.js`, `shelly_shim.js` und `src/` -
+Änderungen immer in `pi/` machen und in die anderen Ordner kopieren (`check_all.sh` meldet Abweichungen).
+
 ## Lizenz
 
 MIT — siehe `LICENSE`.

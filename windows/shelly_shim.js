@@ -13,16 +13,37 @@ const fs = require("fs");
 const path = require("path");
 
 const DIR = __dirname;
-const KVS_FILE = path.join(DIR, "kvs.json");
+const KVS_FILE = process.env.ZDMC_KVS_FILE || path.join(DIR, "kvs.json");
 const CFG_DIR = path.join(DIR, "cfg");
 
 // ---------------- KVS (persistent) ----------------
-let KVS = {};
-try { KVS = JSON.parse(fs.readFileSync(KVS_FILE, "utf8")); } catch (e) { KVS = {}; }
+function kvsLoad(){
+  // kvs.json kann nach Stromausfall/SD-Fehler halb geschrieben sein -> dann auf die letzte
+  // gute Sicherung (.bak) zurueckfallen, statt still mit leerem KVS zu starten
+  // (sonst gehen Overrides und die 100%-Kalibrierung "lastFull" verloren).
+  for (const f of [KVS_FILE, KVS_FILE + ".bak"]) {
+    try {
+      const v = JSON.parse(fs.readFileSync(f, "utf8"));
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        if (f !== KVS_FILE) console.log("[kvs] " + path.basename(KVS_FILE) + " unlesbar/fehlt - Sicherung " + path.basename(f) + " geladen");
+        return v;
+      }
+    } catch (e) { if (e.code !== "ENOENT") console.log("[kvs] " + f + ": " + e.message); }
+  }
+  return {};
+}
+let KVS = kvsLoad();
 let __kvs_rev = 0;
 let __kvs_handlers = [];
 function kvsSave(){
-  try { fs.writeFileSync(KVS_FILE, JSON.stringify(KVS, null, 2)); } catch(e){ console.log("[kvs] save Fehler: "+e); }
+  // Atomar schreiben: erst .tmp, alte Datei als .bak sichern, dann umbenennen.
+  // Ein Abbruch mitten im Schreiben laesst so immer eine gueltige Datei zurueck.
+  try {
+    const tmp = KVS_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(KVS, null, 2));
+    try { fs.renameSync(KVS_FILE, KVS_FILE + ".bak"); } catch (e) { if (e.code !== "ENOENT") throw e; }
+    fs.renameSync(tmp, KVS_FILE);
+  } catch(e){ console.log("[kvs] save Fehler: "+e); }
   // Live-Event: alle registrierten addStatusHandler benachrichtigen (Controller lädt Overrides)
   __kvs_rev++;
   for (let i=0;i<__kvs_handlers.length;i++){
@@ -42,9 +63,10 @@ const Script = { id: 0 };
 
 // ---------------- HTTP-Client (Shelly.call HTTP.Request/GET) ----------------
 function httpPerform(method, url, headers, body, timeout, cb){
+  if(typeof cb !== "function") cb = function(){};
   if(!url || typeof url!=="string"){ return cb(null,-105,"no url"); }
-  let done = false;
-  function fail(code,msg){ if(done)return; done=true; if(cb)cb(null,code,msg); }
+  let done = false, timer = null, req = null;
+  function fail(code,msg){ if(done)return; done=true; clearTimeout(timer); if(req) req.destroy(); cb(null,code,msg); }
   let u;
   try { u = new URL(url); } catch(e){ return cb(null,-105,"bad url: "+url); }
   const opt = { hostname: u.hostname, port: u.port || (u.protocol==="https:"?443:80), path: u.pathname+u.search, method: method||"GET" };
@@ -54,17 +76,17 @@ function httpPerform(method, url, headers, body, timeout, cb){
     if(!opt.headers) opt.headers={};
     if(!("Content-Length" in opt.headers)) opt.headers["Content-Length"]=Buffer.byteLength(String(body));
   }
-  const req = (u.protocol==="https:"? require("https") : http).request(opt, function(res){
+  req = (u.protocol==="https:"? require("https") : http).request(opt, function(res){
     if(done) return;
     let data="";
     res.on("data", d => data+=d);
-    res.on("end", ()=>{ done=true; cb({code:res.statusCode, body:data},0,""); });
+    res.on("end", ()=>{ if(done) return; done=true; clearTimeout(timer); cb({code:res.statusCode, body:data},0,""); });
     res.on("error", e=>fail(-104,"net:"+e));
   });
   req.on("error", e=>fail(-104,"net:"+e));
   if(body) req.write(body);
   req.end();
-  setTimeout(()=>fail(-104,"http timeout"), (timeout||4)*1000);
+  timer = setTimeout(()=>fail(-104,"http timeout"), (timeout||4)*1000);
 }
 
 // ---------------- Schedule (Astro-Digests des Watchdogs) ----------------
@@ -189,7 +211,7 @@ const Shelly = {
 };
 
 // ---------------- HTTPServer (registerEndpoint → eigene Routen) ----------------
-const HTTPServer = { _eps:{}, registerEndpoint(name,h){ HTTPServer._eps[name]=h; } };
+const HTTPServer = { _eps:Object.create(null), registerEndpoint(name,h){ HTTPServer._eps[name]=h; } };
 
 // ---------------- print/console ----------------
 global.print = function(...a){ console.log(a.join(" ")); };

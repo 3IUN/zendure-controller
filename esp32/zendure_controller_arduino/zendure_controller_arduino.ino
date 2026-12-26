@@ -642,7 +642,7 @@ static bool sendProps(int i, const String& propsJson) {
     logLine(String("  ") + c.label + ": [DRYRUN] POST properties/write -> " + propsJson);
     return true;
   }
-  char url[80];
+  char url[128];
   snprintf(url, sizeof(url), "http://%s/properties/write", c.ip);
   int code = 0;
   bool ok = httpPostJson(url, body, &code);
@@ -692,7 +692,7 @@ static void readGridPower() {
 
 static bool readDevice(int idx) {
   DevCfg& c = g_dev[idx]; DevState& s = g_s[idx];
-  char url[80];
+  char url[128];
   snprintf(url, sizeof(url), "http://%s/properties/report", c.ip);
   String body;
   if (!httpGetString(url, body)) { s.available = false; return false; }
@@ -712,6 +712,8 @@ static bool readDevice(int idx) {
   if (sn && sn[0]) { strncpy(s.sn, sn, sizeof(s.sn) - 1); s.sn[sizeof(s.sn) - 1] = 0; }
 
   JsonObject p = d["properties"];
+  // Ohne electricLevel ist der Report unvollstaendig - nicht als SoC 0 % werten (sonst Fehlregelung)
+  if (p.isNull() || p["electricLevel"].isNull()) { s.available = false; return false; }
   s.soc        = p["electricLevel"] | 0;
   s.socLimit   = p["socLimit"] | 0;
   s.socStatus  = p["socStatus"] | 0;
@@ -1435,7 +1437,7 @@ void setup() {
   server.on("/log", h_log);
   server.on("/rpc/Sys.GetConfig", []() {
     String s = String("{\"script\":1,\"cfg_rev\":1,\"location\":{\"lat\":") + String(LOC_LAT, 4) + ",\"lon\":" + String(LOC_LON, 4) + "}}";
-    sendJson(201, s);
+    sendJson(200, s);
   });
   server.on("/rpc/Shelly.GetStatus", h_status);
   server.on("/status", h_status);

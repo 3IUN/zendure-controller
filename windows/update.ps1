@@ -31,7 +31,7 @@ foreach ($k in $files.Keys) {
   if ($url -notmatch '^https://raw\.githubusercontent\.com/') {
     Write-Host "  unerlaubte Download-Domain - Update zurueckgehalten"
     continue
-  }''
+  }
 
   Write-Host "$k -> $out (Version $ver)"
   if (-not $url) { Write-Host "  keine URL - uebersprungen"; continue }

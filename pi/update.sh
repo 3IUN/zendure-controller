@@ -19,7 +19,7 @@ if [ -f "$AUTOUPDATE" ]; then
   echo ""
   echo "📦 Schritt 1/2: Surfer-Suite (Installation auf diesem Rechner) ..."
   if [ "$1" == "--check" ]; then
-    python3 "$AUTOUPDATE" --nur suite --pruefen 2>&1 | grep -vE "Laedt|fertig|^$"
+    python3 "$AUTOUPDATE" --nur suite --pruefen 2>&1 | grep -vE "Laedt|fertig|^$" || true   # grep ohne Treffer darf set -e nicht ausloesen
   else
     python3 "$AUTOUPDATE" --nur suite 2>&1 | tail -20
   fi
@@ -35,7 +35,7 @@ declare -A FILES=( ["zdmc-controller"]="controller.js" ["zdmc-zendash-watch"]="z
 echo ""
 echo "🔄 Schritt 2/2: Zendure-Scripts (Manifest) → Pi-Dienst ..."
 if [ "$1" == "--check" ]; then
-  echo "  (--check: werd e nur anzeigen)"
+  echo "  (--check: nur anzeigen, nichts aendern)"
 fi
 MAN=$(curl -fsSL --max-time 30 "$MANIFEST" 2>/dev/null) || { echo "  ⚠️  Manifest nicht erreichbar (offline?) - Scripts bleiben unveraendert."; exit 0; }
 
@@ -60,6 +60,11 @@ for typ in "${!FILES[@]}"; do
   have=$(python3 "$(dirname "$0")/codehash.py" "$tmp" 2>/dev/null | tr '[:upper:]' '[:lower:]')
   if [ -n "$want" ] && [ "$have" != "$want" ]; then
     echo "    ⚠️  Pruefsumme stimmt nicht - Update zurueckgehalten ($out)"
+    rm -f "$tmp"; continue
+  fi
+  # Syntax pruefen, bevor die laufende Datei ersetzt wird (ein kaputter Download darf den Dienst nicht lahmlegen)
+  if command -v node >/dev/null 2>&1 && ! node --check "$tmp" >/dev/null 2>&1; then
+    echo "    ⚠️  Syntaxpruefung (node --check) fehlgeschlagen - Update zurueckgehalten ($out)"
     rm -f "$tmp"; continue
   fi
   if [ "$1" == "--check" ]; then

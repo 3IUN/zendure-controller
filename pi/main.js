@@ -36,7 +36,6 @@ function replaceConfigBlock(script, cfgJs){
   let depth=1, i=ob+1;
   while(i<script.length && depth>0){
     const c=script[i];
-    if(c==="{ ") ;
     if(c==="\""||c==="'"){ const q=c; i++; while(i<script.length && script[i]!==q){ if(script[i]==="\\") i++; i++; } }
     else if(c==="/" && script[i+1]==="/"){ const j=script.indexOf("\n", i); i = j<0?script.length:j; continue; }
     else if(c==="/" && script[i+1]==="*"){ const j=script.indexOf("*/", i+2); i = j<0?script.length:j+2; continue; }
@@ -286,8 +285,10 @@ function handle(req, res){
   // POST /rpc — JSON-RPC wie Shelly (Multi-Configurator: Script.*-Methoden)
   if(method==="POST" && pathOnly==="/rpc"){
     let body = "";
-    req.on("data", c => { body += c; if(body.length > 4194304) req.destroy(); });
+    let tooBig = false;
+    req.on("data", c => { if(tooBig) return; body += c; if(body.length > 4194304){ tooBig = true; body = ""; t.code=413; t.headers=jsonHeaders(); t.body=JSON.stringify({error:"payload too large"}); t.send(); } });
     req.on("end", () => {
+      if(tooBig) return;
       let j; 
       try { j = JSON.parse(body || "{}"); } catch(e){ t.code=400; t.headers=jsonHeaders(); t.body=JSON.stringify({error:"invalid json"}); t.send(); return; }
       if(!authorized(req,j)){ rpcForbidden(t); return; }
@@ -321,7 +322,7 @@ function handle(req, res){
 
   // registrierter Endpoint (config_api/status_api/kvs_set_api vom Watchdog)
   const hdl = HTTPServer._eps[seg];
-  if(!hdl){ t.code=404; t.body=JSON.stringify({error:"unknown endpoint",path:pathP}); t.send(); return; }
+  if(typeof hdl !== "function"){ t.code=404; t.body=JSON.stringify({error:"unknown endpoint",path:pathP}); t.send(); return; }
   if(seg==="kvs_set_api"){
     const qs=new URLSearchParams(query);
     if(!authorized(req,{auth:qs.get("token")})){ rpcForbidden(t); return; }
@@ -333,7 +334,7 @@ function handle(req, res){
     let sent = false;
     const origSend = t.send.bind(t);
     t.send = function(){ if(sent) return; sent = true; clearTimeout(_fb); origSend(); };
-    var _fb = setTimeout(()=>{ if(!sent){ t.code=500; t.body=JSON.stringify({error:"timeout"}); origSend(); } }, 10000);
+    var _fb = setTimeout(()=>{ if(!sent){ sent = true; t.code=500; t.body=JSON.stringify({error:"timeout"}); origSend(); } }, 10000);
     hdl({method, url, query}, t);
   } catch(err){ console.log("[main] Endpoint-Fehler "+seg+": "+err); t.code=500; t.body=JSON.stringify({error:"internal"}); t.send(); }
 }
@@ -342,7 +343,11 @@ function handle(req, res){
 loadScripts();
 console.log("[main] HTTP-Dienst bereit auf Port "+PORT+" (config_api/status_api/kvs_set_api + /rpc/* + /status)");
 const BIND_HOST=String(process.env.ZDMC_BIND_HOST || "0.0.0.0");
-http.createServer(handle).listen(PORT, BIND_HOST);
+const server = http.createServer(handle);
+// Ohne diesen Handler wuerde der globale uncaughtException-Handler z. B. "Port belegt" schlucken:
+// der Prozess liefe weiter, aber ohne HTTP-Server. Besser beenden -> systemd startet neu.
+server.on("error", (e) => { console.error("[main] HTTP-Server Fehler: " + e.message + " - Beende (systemd startet neu)"); process.exit(1); });
+server.listen(PORT, BIND_HOST);
 console.log("[main] RPC-Auth: " + (RPC_TOKEN ? "AN (ZDMC_RPC_TOKEN gesetzt)" : "aus (kein ZDMC_RPC_TOKEN)") +
             " | Script-Upload: " + (RPC_UPLOADS_BLOCKED ? "gesperrt" : "erlaubt") + " | Bind: " + BIND_HOST);
 
