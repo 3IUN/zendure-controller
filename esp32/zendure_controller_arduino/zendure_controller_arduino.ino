@@ -45,6 +45,9 @@ static const char* WIFI_PASS = "DEIN_WLAN_PASSWORT";
 #define ZDMC_KVS_TOKEN ""
 #endif
 
+#define ZDMC_VERSION "0.2.0"   // ESP32-Release (esp32-vX.Y.Z)
+#include "bug_page.h"        // Seite /bug (erzeugt von tools/gen_bug_page.js)
+
 // ---------------------------------------------------------------- Config
 struct DevCfg {
   const char* ip;
@@ -1400,6 +1403,123 @@ static void h_kvs() {
   sendJson(200, String("{\"success\":true,\"written\":") + n + ",\"changed\":" + n + "}");
   logLine("KVS via API geaendert: " + String(n));
 }
+
+// ---------------------------------------------------------------- Diagnose (/bug, /diagnose)
+// Bericht fuer Fehlermeldungen (Markdown). Keine Zugangsdaten: nur Version/System/Status, Geraete-Eckdaten und der
+// Log-Ausschnitt. IPs werden anonymisiert (IP-1, IP-2, ...), Seriennummern auf die letzten 4 Zeichen gekuerzt.
+static bool diagAuthorized() {
+  String tok = ZDMC_KVS_TOKEN;
+  if (tok.length() < 16) return true;
+  String supplied = server.header("Authorization");
+  if (supplied.startsWith("Bearer ")) supplied = supplied.substring(7);
+  if (!supplied.length() && server.hasArg("token")) supplied = server.arg("token");
+  if (!supplied.length() && server.hasHeader("X-ZDMC-Token")) supplied = server.header("X-ZDMC-Token");
+  return supplied == tok;
+}
+
+static String diagMask(String t) {
+  for (int i = 0; i < NDEV; i++) {
+    String ip = g_dev[i].ip;
+    if (ip.length() > 3) t.replace(ip, String("IP-") + String(i + 1));
+    String sn = g_s[i].sn;
+    if (sn.length() > 6) t.replace(sn, String("***") + sn.substring(sn.length() - 4));
+  }
+  String gip = GRID_IP;
+  if (gip.length() > 3 && gip.indexOf('<') < 0) t.replace(gip, "IP-Netz");
+  return t;
+}
+
+static bool diagInteresting(const String& line) {
+  String l = line;
+  l.toLowerCase();
+  static const char* K[] = {"fehler", "error", "warn", "exception", "timeout", "offline", "nicht erreichbar", "getrennt", "refused",
+                            "abgelehnt", "fehlgeschlagen", "uebersprungen", "dryrun", "neustart", "unauthorized", "503", "502", "keine seriennummer"};
+  for (const char* k : K) if (l.indexOf(k) >= 0) return true;
+  return false;
+}
+
+static String diagLog(bool all, int n) {
+  const String* ls[LOG_LINES];
+  int cnt = 0;
+  for (int i = 0; i < LOG_LINES; i++) {
+    int k = (g_logIdx + i) % LOG_LINES;
+    if (g_log[k].length() > 0) ls[cnt++] = &g_log[k];
+  }
+  bool keep[LOG_LINES];
+  for (int i = 0; i < cnt; i++) keep[i] = all;
+  if (!all) for (int i = 0; i < cnt; i++) if (diagInteresting(*ls[i])) { keep[i] = true; if (i > 0) keep[i - 1] = true; }
+  int sel = 0;
+  for (int i = 0; i < cnt; i++) if (keep[i]) sel++;
+  int skip = sel > n ? sel - n : 0;
+  String out;
+  for (int i = 0; i < cnt; i++) {
+    if (!keep[i]) continue;
+    if (skip > 0) { skip--; continue; }
+    out += *ls[i];
+    out += "\n";
+  }
+  return diagMask(out);
+}
+
+static void h_bug() {
+  if (!diagAuthorized()) { sendJson(401, "{\"error\":\"unauthorized\"}"); return; }
+  server.sendHeader("Cache-Control", "no-store");
+  server.send_P(200, "text/html; charset=utf-8", BUG_PAGE);
+}
+
+static void h_diag() {
+  addCors();
+  if (!diagAuthorized()) { sendJson(401, "{\"error\":\"unauthorized\"}"); return; }
+  if (server.arg("section") == "info") {
+    sendJson(200, String("{\"ok\":true,\"version\":\"") + ZDMC_VERSION + "\",\"variant\":\"ESP32\",\"repo\":\"3IUN/zendure-controller\",\"branchWarning\":\"\"}");
+    return;
+  }
+  bool all = server.arg("mode") == "all";
+  bool onlyLog = server.arg("section") == "log";
+  int n = server.hasArg("n") ? server.arg("n").toInt() : 300;
+  if (n < 10) n = 10;
+  if (n > LOG_LINES) n = LOG_LINES;
+  String o;
+  o.reserve(5000);
+  if (onlyLog) {
+    o = diagLog(all, n);
+  } else {
+    o += "### Diagnose Zendure-Controller (ESP32)\n\n";
+    o += String("- Version: `") + ZDMC_VERSION + "` (ESP32-Firmware)\n";
+    o += String("- Chip: ") + ESP.getChipModel() + " rev " + String(ESP.getChipRevision()) + ", " + String(ESP.getCpuFreqMHz()) + " MHz, Flash "
+         + String(ESP.getFlashChipSize() / 1048576) + " MB, Firmware " + String(ESP.getSketchSize() / 1024) + " KB\n";
+    o += String("- Speicher: Heap frei ") + String(ESP.getFreeHeap() / 1024) + " KB (min " + String(ESP.getMinFreeHeap() / 1024) + " KB, groesster Block "
+         + String(ESP.getMaxAllocHeap() / 1024) + " KB)\n";
+    unsigned long up = millis() / 1000UL;
+    o += String("- Laeuft seit: ") + String(up / 86400UL) + "d " + String((up % 86400UL) / 3600UL) + "h " + String((up % 3600UL) / 60UL) + "m\n";
+    o += String("- WLAN: ") + (WiFi.status() == WL_CONNECTED ? "verbunden" : "NICHT verbunden") + ", Signal " + String(WiFi.RSSI()) + " dBm\n";
+    o += String("- Betrieb: ") + (FORCE_DRY_RUN ? "**dryRun (schreibt nicht)**" : "scharf") + ", Netzquelle "
+         + (String(GRID_JSON_URL).length() ? "http_json" : "Shelly 3EM") + ", Netz " + (g_gridOnline ? "online" : "OFFLINE") + " " + String(g_gridPower) + " W, Meldungen "
+         + (NOTIFY_ENABLED ? "an" : "aus") + "\n";
+    o += "\n#### Geraete\n";
+    for (int i = 0; i < NDEV; i++) {
+      const DevState& st = g_s[i];
+      String sn = st.sn;
+      o += String("- **") + g_dev[i].label + "**: " + (st.available ? "online" : "OFFLINE") + ", SOC " + String(st.soc) + " %, SN "
+           + (sn.length() > 4 ? String("***") + sn.substring(sn.length() - 4) : String("?")) + ", acMode " + String(st.acMode) + ", Ausgang "
+           + String(st.home) + " W, Netz-Eingang " + String(st.gridIn) + " W, minSoc/maxSoc " + String(g_dev[i].minSoc) + "/" + String(g_dev[i].maxSoc)
+           + ", maxOutput " + String(g_dev[i].maxOutput) + " W" + (st.batteryless ? ", ohne Akku" : "") + (st.dischargeLocked ? ", Entladesperre" : "") + "\n";
+    }
+    String lg = diagLog(all, n);
+    int lines = 0;
+    for (size_t i = 0; i < lg.length(); i++) if (lg[i] == '\n') lines++;
+    o += String("\n#### Log (") + (all ? "letzte Zeilen" : "nur Auffaelliges") + ", " + String(lines) + " Zeilen)\n```\n";
+    o += lg.length() ? lg : String("(keine passenden Zeilen)\n");
+    o += "```\n";
+    o = diagMask(o);
+  }
+  server.sendHeader("Cache-Control", "no-store");
+  if (server.arg("download") == "1") {
+    server.sendHeader("Content-Disposition", onlyLog ? "attachment; filename=\"zendure-controller-log.txt\"" : "attachment; filename=\"zendure-controller-diagnose.md\"");
+  }
+  server.send(200, "text/plain; charset=utf-8", o);
+}
+
 static void h_log() {
   // ?since=<seq> -> nur Zeilen mit seq > since; Header X-Log-Seq = aktuelle Sequenz
   unsigned long since = 0;
@@ -1449,6 +1569,8 @@ void setup() {
   server.on("/script/1/status_api", h_status);
   server.on("/script/1/kvs_set_api", h_kvs);
   server.on("/log", h_log);
+  server.on("/bug", h_bug);
+  server.on("/diagnose", h_diag);
   server.on("/rpc/Sys.GetConfig", []() {
     String s = String("{\"script\":1,\"cfg_rev\":1,\"location\":{\"lat\":") + String(LOC_LAT, 4) + ",\"lon\":" + String(LOC_LON, 4) + "}}";
     sendJson(200, s);
@@ -1464,6 +1586,7 @@ void setup() {
   });
   server.begin();
   Serial.println("WebServer laeuft auf Port 80");
+  logLine(String("Zendure-Controller ESP32 ") + ZDMC_VERSION + " gestartet");
 
   // ---- OTA (WLAN-Update): Pi baut den Sketch und schickt das .bin per espota
   ArduinoOTA.setHostname("zendure-controller");

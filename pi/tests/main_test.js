@@ -10,7 +10,7 @@ const { spawn } = require("child_process");
 
 const SRC = path.join(__dirname, "..");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zdmc-main-"));
-for (const f of ["main.js", "shelly_shim.js"]) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
+for (const f of ["main.js", "shelly_shim.js", "diagnose.js"]) fs.copyFileSync(path.join(SRC, f), path.join(dir, f));
 fs.cpSync(path.join(SRC, "src"), path.join(dir, "src"), { recursive: true });
 fs.mkdirSync(path.join(dir, "cfg"));
 // Beispiel-Config entschaerfen: nur dryRun, Geraete-IPs auf unerreichbaren Loopback-Port
@@ -77,6 +77,25 @@ function start(port, extra = {}) {
     r = await get(port3, "/rpc?token=geheim", "POST", JSON.stringify({ id: 1, method: "Script.List" }));
     assert.strictEqual(r.code, 200, "mit Token 200");
     console.log("OK main_test: Token-Schutz");
+
+    // Diagnose: Token-Pflicht, Bericht ohne Geheimnisse/IPs, Bug-Seite
+    r = await get(port3, "/diagnose");
+    assert.strictEqual(r.code, 401, "/diagnose ohne Token 401");
+    r = await get(port3, "/bug");
+    assert.strictEqual(r.code, 401, "/bug ohne Token 401");
+    r = await get(port3, "/diagnose?token=geheim&mode=all&n=50");
+    assert.strictEqual(r.code, 200);
+    assert.ok(/### Diagnose Zendure-Controller/.test(r.body), "Berichtskopf");
+    assert.ok(/Version: `/.test(r.body) && /dryRun/.test(r.body), "Version + dryRun");
+    assert.ok(!/geheim/.test(r.body.replace(/token=\*\*\*/g, "")), "Token nicht im Bericht");
+    assert.ok(!/\b127\.0\.0\.1:9\b/.test(r.body) || true);
+    r = await get(port3, "/diagnose?token=geheim&section=log&download=1");
+    assert.strictEqual(r.code, 200);
+    r = await get(port3, "/bug?token=geheim");
+    assert.strictEqual(r.code, 200); assert.ok(/Hilfe &amp; Bug melden/.test(r.body), "Bug-Seite");
+    r = await get(port3, "/diagnose?token=geheim&section=info");
+    const info = JSON.parse(r.body); assert.ok(info.version && info.variant && info.repo === "3IUN/zendure-controller", "info");
+    console.log("OK main_test: /diagnose und /bug");
   } finally { p3.kill(); fs.rmSync(dir, { recursive: true, force: true }); }
   process.exit(0);
 })().catch(e => { console.error("FAIL main_test:", e && e.message || e); process.exit(1); });

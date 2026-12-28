@@ -10,6 +10,21 @@ const path = require("path");
 const http = require("http");
 const crypto = require("crypto");
 
+// Log-Ringpuffer (fuer den Diagnosebericht /diagnose): spiegelt console.log/warn/error, ohne die Ausgabe zu veraendern.
+const LOGBUF = [];
+const LOGMAX = 800;
+function _pushLog(args){
+  try {
+    const util = require("util");
+    const ts = new Date(); const p = (n) => ("0"+n).slice(-2);
+    const line = "["+ts.getFullYear()+"-"+p(ts.getMonth()+1)+"-"+p(ts.getDate())+" "+p(ts.getHours())+":"+p(ts.getMinutes())+":"+p(ts.getSeconds())+"] " +
+      Array.prototype.map.call(args, (a) => typeof a === "string" ? a : util.inspect(a)).join(" ");
+    LOGBUF.push(line);
+    if(LOGBUF.length > LOGMAX) LOGBUF.shift();
+  } catch(e){ /* Logging darf nie stoeren */ }
+}
+["log","warn","error"].forEach((k) => { const orig = console[k].bind(console); console[k] = function(){ _pushLog(arguments); orig.apply(null, arguments); }; });
+
 // Ein Fehler in einem Script (z. B. Timer-Callback) darf den Dienst NICHT killen.
 process.on("uncaughtException", function(err){
   console.error("[main] uncaughtException (Script-Fehler, Dienst läuft weiter): " + (err && err.stack ? err.stack.split("\n").slice(0,4).join(" | ") : err));
@@ -21,6 +36,9 @@ process.on("unhandledRejection", function(err){
 const shim = require("./shelly_shim.js");
 const { Shelly, Timer, Script, HTTPServer, KVS, kvsSave, runScript, loadConfigFile } = shim;
 
+const diag = require("./diagnose.js");
+const VERSION = "0.2.0";   // Release der Node-Varianten (Pi/Termux/Windows)
+const VARIANT = process.platform === "win32" ? "Windows (Node)" : ((process.env.TERMUX_VERSION || /com\.termux/.test(process.env.HOME || "")) ? "Termux" : "Raspberry Pi / Linux");
 const DIR = __dirname;
 const CFG_DIR = path.join(DIR, "cfg");
 const SRC_DIR = path.join(DIR, "src");       // controller.js + zendash_watch_mini.js (Surfer)
@@ -116,6 +134,7 @@ function loadScripts(){
 
 // ---------- HTTP-Server ----------
 const PORT = parseInt(process.env.ZDMC_PORT||"80",10);
+const BIND_HOST_CFG = String(process.env.ZDMC_BIND_HOST || "0.0.0.0");
 // Sicherheit ist OPT-IN:
 //   ZDMC_RPC_TOKEN gesetzt  -> /rpc + kvs_set_api verlangen den Token (Bearer / X-ZDMC-Token / ?token=)
 //   ZDMC_ALLOW_SCRIPT_UPLOAD=false -> Script.PutCode/Script.Start sperren
@@ -282,6 +301,10 @@ function handle(req, res){
   // CORS-Preflight
   if(method==="OPTIONS"){ t.code=200; t.headers=jsonHeaders(); t.body=""; t.send(); return; }
 
+  // GET /bug (Bug-melden-Seite) und /diagnose (Bericht, geschwaerzt)
+  if(method==="GET" && diag.handle({ dir: DIR, cfgFile: path.join(CFG_DIR, "ctrl.js"), version: VERSION, variant: VARIANT, port: PORT, bind: BIND_HOST_CFG,
+       rpcToken: RPC_TOKEN, getLogs: () => LOGBUF, authorized: (rq) => authorized(rq, null) }, req, res, pathP, query)) return;
+
   // POST /rpc — JSON-RPC wie Shelly (Multi-Configurator: Script.*-Methoden)
   if(method==="POST" && pathOnly==="/rpc"){
     let body = "";
@@ -340,9 +363,14 @@ function handle(req, res){
 }
 
 // ---------- Start ----------
+{
+  const _b = diag.buildSource(DIR);
+  console.log("[main] Zendure-Controller " + VERSION + " (" + VARIANT + ")" + (_b.branch ? ", Branch " + _b.branch + " @ " + _b.commit : ""));
+  if(diag.branchWarning(_b)) console.log("[main] WARNUNG: " + diag.branchWarning(_b));
+}
 loadScripts();
 console.log("[main] HTTP-Dienst bereit auf Port "+PORT+" (config_api/status_api/kvs_set_api + /rpc/* + /status)");
-const BIND_HOST=String(process.env.ZDMC_BIND_HOST || "0.0.0.0");
+const BIND_HOST=BIND_HOST_CFG;
 const server = http.createServer(handle);
 // Ohne diesen Handler wuerde der globale uncaughtException-Handler z. B. "Port belegt" schlucken:
 // der Prozess liefe weiter, aber ohne HTTP-Server. Besser beenden -> systemd startet neu.

@@ -34,6 +34,18 @@ bereit:
 - `GET  /rpc/Sys.GetConfig`, `/rpc/Shelly.GetStatus`, `/status`
 
 
+## Hilfe & Bug melden
+
+Alle Varianten (ESP32, Pi, Windows, Termux) haben die Seite **`/bug`**, z. B. `http://<IP-des-Controllers>/bug` (bei gesetztem Token `…/bug?token=<token>`):
+
+1. Kurz beschreiben, was passiert ist (und was du erwartet hast), Log-Umfang wählen.
+2. Einen der Knöpfe klicken – der Bericht wird dabei automatisch erstellt: **Auf GitHub melden** (Bericht als .txt speichern, kopieren und das Bug-Formular mit vorausgefüllten Feldern öffnen), **Bericht als .txt speichern**, **Bericht kopieren** oder **Nur Log herunterladen**.
+3. Im GitHub-Formular steht eine gekürzte Vorschau; sie wird mit dem vollen Bericht ersetzt (Strg+A, Strg+V) oder die .txt-Datei wird in das Feld gezogen.
+
+Der Bericht (`/diagnose`, Parameter `mode=issues|all`, `n=Zeilen`, `section=log`, `download=1`) enthält Version, Variante, System, Konfiguration und einen Log-Ausschnitt. Passwörter, Tokens und URLs sind geschwärzt, IP-Adressen anonymisiert (IP-1, IP-2, …), Seriennummern gekürzt. Bitte vor dem Posten kurz durchsehen.
+
+Die Node-Varianten zeigen beim Start Version und – falls aus einem Git-Klon gestartet – Branch und Commit; steht der Klon nicht auf `main`, erscheint eine Warnung (neue Versionen gibt es nur auf `main` bzw. als Release).
+
 ## Netzsaldo / Smartmeter — nicht nur Shelly
 
 Der Netzsaldo kommt aus der konfigurierten Grid-Quelle:
