@@ -1,5 +1,7 @@
 # Zendure-Controller — ESP32 / Raspberry Pi / Windows / Termux
 
+<p align="center"><img src="docs/controller-flow.svg" alt="Regler: Netzmessung, Regler und SolarFlow-Geräte als bewegter Ablauf" width="720"></p>
+
 > **Dieses Projekt basiert vollständig auf den Scripts von surfer1264:**
 > [https://github.com/surfer1264/Zendure-Stuff](https://github.com/surfer1264/Zendure-Stuff)
 > (MIT-Lizenz) — die Regel-/Watchdog-Logik (`controller.js`,
