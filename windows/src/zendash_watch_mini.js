@@ -1,3 +1,6 @@
+// Copyright (c) 2025-2026 surfer1264, MIT License
+// https://github.com/surfer1264/Zendure-Stuff
+// Diesen Hinweis in Kopien erhalten / Keep this notice in copies
 var SCRIPT_TYPE="zdmc-zendash-watch";var VERSION="4.9.0";var CONFIG_SCHEMA=1;
 let CONFIG = {
   // ------------------------------------------------------------------

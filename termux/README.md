@@ -1,5 +1,9 @@
 # Surfer-Suite + Controller auf Termux (Android) — ohne Shelly
 
+> Verwendet die Shelly Multi Device Suite von surfer1264 (MIT-Lizenz)<br>
+> Repository: https://github.com/surfer1264/Zendure-Stuff<br>
+> Doku: https://surfer1264.github.io/Zendure-Stuff/
+
 Alles auf dem Handy in Termux: die **Python-Seite** der Surfer-Suite
 (`zendure_proxy.py` Dashboard/Proxy Port 8000, `shelly_log_grabber.py` Logger,
 `stat/auswertung/analyse.py` Tagesauswertung, `zeitplan.py`, `ts_bridge.py`)

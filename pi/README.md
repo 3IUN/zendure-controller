@@ -1,7 +1,8 @@
 # Zendure-Controller — Raspberry Pi (Node.js)
 
-> Basiert auf den Scripts von surfer1264:
-> [https://github.com/surfer1264/Zendure-Stuff](https://github.com/surfer1264/Zendure-Stuff) (MIT)
+> Verwendet die Shelly Multi Device Suite von surfer1264 (MIT-Lizenz)<br>
+> Repository: https://github.com/surfer1264/Zendure-Stuff<br>
+> Doku: https://surfer1264.github.io/Zendure-Stuff/
 
 Pi-Variante: ein Node-Dienst (`zendure-controller-pi.service`) ersetzt die
 beiden Shellys (Controller + Watchdog). Enthält den Surfer-Controller

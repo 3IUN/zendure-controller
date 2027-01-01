@@ -1,3 +1,8 @@
+// Copyright (c) 2025-2026 surfer1264, MIT License (Regel- und Watchdog-Logik, hier nach C++ portiert)
+// https://github.com/surfer1264/Zendure-Stuff
+// Doku: https://surfer1264.github.io/Zendure-Stuff/
+// Diesen Hinweis in Kopien erhalten / Keep this notice in copies
+//
 // Zendure-Controller auf ESP32-S3 (Arduino) — Vollport des Pi-/Shelly-Reglers
 //
 // Port von zendure-controller-pi (Node.js: controller.js + zendash_watch_mini.js)
@@ -1056,7 +1061,10 @@ static void applyOutputs(const int targets[]) {
   for (int i = 0; i < NDEV; i++) {
     DevState& st = g_s[i]; DevCfg& c = g_dev[i];
     if (!c.dischargeAllowed && !c.reverse && c.inputLimit > 0) {
-      logLine(String("  ") + c.label + ": manuelles Laden aktiv (" + c.inputLimit + " W) - Regelung pausiert");
+      // wie Controller 5.4.3: Zeile wie die normale Statuszeile, damit SOC und Ist auch beim manuellen Laden im Log stehen
+      logLine(String("  ") + c.label + ": SOC " + (st.available ? String(st.soc) + "%" : String("n/a"))
+              + " | socL " + st.socLimit + " | gridR " + (st.gridReverse < 0 ? String("n/a") : String(st.gridReverse))
+              + " | Ist " + st.zenPower + " W | Soll " + (-c.inputLimit) + " W | acMode 1 (Import/Idle) (manuelles Laden)");
       continue;
     }
     Plan p;

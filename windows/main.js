@@ -1,3 +1,5 @@
+// Führt die Scripte von surfer1264/Zendure-Stuff aus (MIT): Copyright (c) 2025-2026 Jörg Ihlefeld,
+// https://github.com/surfer1264/Zendure-Stuff, https://surfer1264.github.io/Zendure-Stuff/
 /* main.js — Zendure-Controller + Watchdog als EIN Node-Dienst auf dem Pi.
  * Ersetzt die 2 Shellys (.210 Controller, .211 Watchdog) durch einen Prozess.
  * Bedient Surfers Proxy/Dashboard unter den SURFER-IDENTISCHEN URLs:

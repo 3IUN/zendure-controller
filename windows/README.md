@@ -1,5 +1,9 @@
 # Zendure-Controller — Windows (Node.js)
 
+> Verwendet die Shelly Multi Device Suite von surfer1264 (MIT-Lizenz)<br>
+> Repository: https://github.com/surfer1264/Zendure-Stuff<br>
+> Doku: https://surfer1264.github.io/Zendure-Stuff/
+
 Die **Node-Variante** des Zendure-Controllers läuft nativ auf Windows
 (Node.js). Der ESP32-Sketch ist Firmware und nicht Teil dieses Pakets.
 

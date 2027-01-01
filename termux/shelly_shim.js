@@ -1,3 +1,5 @@
+// Führt die Scripte von surfer1264/Zendure-Stuff aus (MIT): Copyright (c) 2025-2026 Jörg Ihlefeld,
+// https://github.com/surfer1264/Zendure-Stuff, https://surfer1264.github.io/Zendure-Stuff/
 /* shelly_shim.js — Node-Shell: Shelly-API → Node
  *
  * Ersetzt die 2 Shelly (Controller .210 + Watchdog .211) durch EINEN Node-Prozess

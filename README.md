@@ -2,11 +2,13 @@
 
 <p align="center"><img src="docs/controller-flow.svg" alt="Regler: Netzmessung, Regler und SolarFlow-Geräte als bewegter Ablauf" width="720"></p>
 
-> **Dieses Projekt basiert vollständig auf den Scripts von surfer1264:**
-> [https://github.com/surfer1264/Zendure-Stuff](https://github.com/surfer1264/Zendure-Stuff)
-> (MIT-Lizenz) — die Regel-/Watchdog-Logik (`controller.js`,
-> `zendash_watch_mini.js`) stammt von dort. Hier sind nur die
-> Plattform-Anbindungen (ESP32/Arduino bzw. Pi/Node) und die Anleitungen dazu.
+> **Dieses Projekt basiert vollständig auf den Scripts von surfer1264.** Die Regel-/Watchdog-Logik
+> (`controller.js`, `zendash_watch_mini.js`) stammt von dort, hier sind nur die Plattform-Anbindungen
+> (ESP32/Arduino bzw. Pi/Node) und die Anleitungen dazu.
+>
+> Verwendet die Shelly Multi Device Suite von surfer1264 (MIT-Lizenz)<br>
+> Repository: https://github.com/surfer1264/Zendure-Stuff<br>
+> Doku: https://surfer1264.github.io/Zendure-Stuff/
 
 Regelung für Zendure-SolarFlow-Speicher (Multi-Device, **beliebig viele Geräte**):
 liest den Netzsaldo von einem Netzmessgerät (z. B. Shelly 3EM **oder** beliebiger
