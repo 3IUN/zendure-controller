@@ -1,4 +1,4 @@
-# Zendure-Controller — ESP32 / Raspberry Pi / Windows / Termux
+# Zendure-Controller – Nulleinspeisung für SolarFlow auf ESP32, Raspberry Pi, Windows und Termux
 
 <p align="center"><img src="docs/controller-flow.svg" alt="Regler: Netzmessung, Regler und SolarFlow-Geräte als bewegter Ablauf" width="720"></p>
 
